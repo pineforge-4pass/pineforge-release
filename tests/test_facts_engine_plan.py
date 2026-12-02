@@ -703,6 +703,12 @@ class EngineRenderBridge(unittest.TestCase):
         return subprocess.run(["node", str(BRIDGE)], input=raw, capture_output=True,
                               env={"PATH": os.environ.get("PATH", os.defpath)})
 
+    def test_active_inventory_marker_renders_the_corpus_script_count(self):
+        text = "Active scripts: <!-- pf:activeInventory.corpusScripts|int -->old<!-- /pf -->."
+        facts = {"activeInventory": {"corpusScripts": 1234}, "inventory": {"corpusScripts": 5678}}
+        self.assertEqual(render_with_node(text, facts),
+                         {"text": text.replace(">old<", ">1,234<"), "markers": 1})
+
     def test_real_bridge_returns_actual_bytes_and_count_for_changed_public_facts(self):
         facts = json.loads(FACTS.read_bytes())
         for count, expected in ((4776328, EXPECTED),
