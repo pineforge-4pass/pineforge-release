@@ -74,6 +74,9 @@
         }
       }
     },
+    "activeInventory": {
+      "$ref": "#/$defs/activeInventory"
+    },
     "releases": {
       "type": "object",
       "propertyNames": {
@@ -110,6 +113,88 @@
     "commit": {
       "type": "string",
       "pattern": "^[a-f0-9]{40}$"
+    },
+    "activeInventory": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "schema",
+        "source",
+        "baselineId",
+        "populationSha256",
+        "engineCommit",
+        "corpusProbes",
+        "corpusScripts",
+        "closedProbes",
+        "closedScripts",
+        "hardProbes",
+        "hardScripts",
+        "otherMarketsProbes",
+        "otherMarketsScripts"
+      ],
+      "properties": {
+        "schema": {
+          "const": "pineforge/facts-active-inventory/v1"
+        },
+        "source": {
+          "type": "string"
+        },
+        "baselineId": {
+          "type": "string",
+          "minLength": 1
+        },
+        "populationSha256": {
+          "$ref": "#/$defs/digest"
+        },
+        "engineCommit": {
+          "$ref": "#/$defs/commit"
+        },
+        "corpusProbes": {
+          "$ref": "#/$defs/count"
+        },
+        "corpusScripts": {
+          "$ref": "#/$defs/count"
+        },
+        "closedProbes": {
+          "$ref": "#/$defs/count"
+        },
+        "closedScripts": {
+          "$ref": "#/$defs/count"
+        },
+        "hardProbes": {
+          "$ref": "#/$defs/count"
+        },
+        "hardScripts": {
+          "$ref": "#/$defs/count"
+        },
+        "otherMarketsProbes": {
+          "$ref": "#/$defs/count"
+        },
+        "otherMarketsScripts": {
+          "$ref": "#/$defs/count"
+        },
+        "tvTrades": {
+          "$ref": "#/$defs/count"
+        },
+        "communityProbes": {
+          "$ref": "#/$defs/count"
+        },
+        "communityScripts": {
+          "$ref": "#/$defs/count"
+        },
+        "probeScriptProbes": {
+          "$ref": "#/$defs/count"
+        },
+        "probeScripts": {
+          "$ref": "#/$defs/count"
+        }
+      },
+      "dependentRequired": {
+        "communityProbes": ["communityScripts", "probeScriptProbes", "probeScripts"],
+        "communityScripts": ["communityProbes", "probeScriptProbes", "probeScripts"],
+        "probeScriptProbes": ["communityProbes", "communityScripts", "probeScripts"],
+        "probeScripts": ["communityProbes", "communityScripts", "probeScriptProbes"]
+      }
     },
     "tiers": {
       "type": "object",

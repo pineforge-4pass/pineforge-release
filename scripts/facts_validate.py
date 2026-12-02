@@ -36,6 +36,10 @@ class OwnerAcceptedClauseError(InputError):
     """A fixed public diagnostic; never include the supplied source text."""
 
 
+class ActiveInventoryError(InputError):
+    """An invalid field in the active inventory."""
+
+
 def require(condition, message):
     if not condition:
         raise InputError(message)
@@ -83,7 +87,13 @@ def scalar_safety(value, key=""):
     if isinstance(value, dict):
         for name, child in value.items():
             scalar_safety(name)
-            scalar_safety(child, name)
+            try:
+                scalar_safety(child, name)
+            except (InputError, OverflowError) as error:
+                if key != "activeInventory":
+                    raise
+                reason = "unsafe facts number" if isinstance(error, OverflowError) else str(error)
+                raise ActiveInventoryError(f"activeInventory.{name}: {reason}") from error
     elif isinstance(value, list):
         for child in value:
             scalar_safety(child)
@@ -202,6 +212,67 @@ def scoreboard_invariants(score):
         require(Decimal(str(score[field])) == expected, "score percentage differs")
 
 
+def inventory_diagnostic_value(value):
+    if not isinstance(value, str):
+        return type(value).__name__
+    try:
+        scalar_safety(value)
+    except InputError:
+        return "invalid text"
+    return repr(value)
+
+
+def active_inventory_schema_detail(error):
+    field = ".".join(error.path)
+    rule = error.validator
+    if rule == "const":
+        return f"{field} is {inventory_diagnostic_value(error.instance)}; expected {error.validator_value!r}"
+    if rule == "required":
+        missing = sorted(set(error.validator_value) - error.instance.keys())
+        return f"{field} is missing required fields: {', '.join(missing)}"
+    if rule == "additionalProperties":
+        extra = sorted(error.instance.keys() - error.schema["properties"].keys())
+        return f"{field} has unknown fields: {', '.join(inventory_diagnostic_value(key) for key in extra)}"
+    if rule == "dependentRequired":
+        present = sorted(error.instance.keys() & error.validator_value.keys())
+        missing = sorted(error.validator_value.keys() - error.instance.keys())
+        return (f"{field} split fields must be present together; present: {', '.join(present)}; "
+                f"missing: {', '.join(missing)}")
+    if rule == "type":
+        return f"{field} must be {error.validator_value}; got {type(error.instance).__name__}"
+    if rule == "minimum":
+        return f"{field} is {error.instance!r}; minimum is {error.validator_value}"
+    if rule == "minLength":
+        return f"{field} must not be empty"
+    return f"{field} failed schema validation ({rule})"
+
+
+def active_inventory_match(field, value, reference, expected):
+    if value != expected:
+        actual_text = "missing" if value is None else repr(value)
+        expected_text = "missing" if expected is None else repr(expected)
+        raise ActiveInventoryError(f"activeInventory.{field} is {actual_text}; {reference} is {expected_text}")
+
+
+def active_inventory_invariants(inventory, score):
+    for field in ("populationSha256", "engineCommit"):
+        active_inventory_match(field, inventory[field], f"scoreboard.{field}", score[field])
+    active_inventory_match("baselineId", inventory["baselineId"],
+                           "scoreboard.provenance.baselineId", score["provenance"]["baselineId"])
+    active_inventory_match("tvTrades", inventory.get("tvTrades"),
+                           "scoreboard.tvTradesCompared", score.get("tvTradesCompared"))
+    source = (f'Active population {inventory["populationSha256"]} '
+              f'pinned by baseline {inventory["baselineId"]}.')
+    active_inventory_match("source", inventory["source"], "expected source", source)
+    for field, first, second in (
+        ("closedProbes", "communityProbes", "probeScriptProbes"),
+        ("closedScripts", "communityScripts", "probeScripts"),
+    ):
+        if first in inventory and second in inventory:
+            active_inventory_match(field, inventory[field], f"{first} + {second}",
+                                   inventory[first] + inventory[second])
+
+
 def validate_facts(facts):
     schema, _ = read_json(FACTS_SCHEMA)
     Draft202012Validator.check_schema(schema)
@@ -214,6 +285,8 @@ def validate_facts(facts):
                                     registry=Registry(retrieve=no_network))
     error = next(validator.iter_errors(facts), None)
     if error is not None:
+        if error.path and error.path[0] == "activeInventory":
+            raise ActiveInventoryError(active_inventory_schema_detail(error))
         raise InputError(f"facts schema validation failed ({error.validator})")
     scalar_safety(facts)
     scoreboard_invariants(facts["scoreboard"])
@@ -243,6 +316,8 @@ def validate_facts(facts):
               f'{inventory["sourceRelease"]} ')
     require(inventory["source"] == prefix + "authored-script and closed-trade inventory, independent of the active population; not registry row or slug totals.",
             "inventory source identity differs")
+    if "activeInventory" in facts:
+        active_inventory_invariants(facts["activeInventory"], active)
     return facts
 
 
@@ -259,7 +334,7 @@ def main():
         facts, sha = load_facts(args.facts)
         print(json.dumps({"sha256": sha, "schema": facts["schema"], "status": "valid"}, sort_keys=True))
         return 0
-    except OwnerAcceptedClauseError as error:
+    except (OwnerAcceptedClauseError, ActiveInventoryError) as error:
         print(f"facts-validate: {error}", file=sys.stderr)
         return 2
     except (InputError, OSError, ValueError, KeyError, TypeError, RecursionError, OverflowError):

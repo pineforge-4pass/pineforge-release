@@ -38,11 +38,19 @@ how it is counted: "Sum over the graded probes of this baseline of the trades
 compared with TradingView, each probe counted once; a position closed in several
 parts counts once; trades still open at the end of TradingView's list are
 excluded." Quote that sentence with the number. `lab facts export` writes both
-fields together, from the graded results of the baseline's own sweep; they are
-the only public trade count, with no breakdown by probe, lane or symbol, and
-the validator refuses any other trade-count field. Release snapshots under
-`releases` do not carry them, and `inventory.tvTrades` stays the historical
-release inventory it was; the two numbers answer different questions.
+fields together. When `activeInventory` is present, it includes `tvTrades`
+exactly when `scoreboard.tvTradesCompared` is present, and the counts match.
+Release snapshots under `releases` do not carry the compared trade count.
+`inventory.tvTrades` still gives the historical release's trade total.
+
+## Active inventory
+
+`activeInventory` is optional. It gives probe and script counts for each scope
+in the population graded by the active scoreboard. It uses the scoreboard's
+baseline ID, population SHA-256 and engine commit; its `source` names that
+population and baseline. The closed test totals can include a breakdown into
+community and probe scripts. When the breakdown is included, all four counts
+appear together and add up to the closed test probe and script totals.
 
 ## Inventory source and refill rule
 
