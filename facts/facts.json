@@ -1,35 +1,35 @@
 {
   "schema": "pineforge/facts/v1",
   "scoreboard": {
-    "source": "Registry baseline pineforge-parity-baseline-20261130-engine-89cc5b0a; digest-verified snapshot bae7721488cf484e086953cd8ca9035026b199d852970e83fac5e380a85f7afc; private evidence sha256:90d513bfa53f0befa1dc1e19edfa6e4116f2509c5306e49c4d28e0fd3caf3d3b.",
+    "source": "Registry baseline pineforge-parity-baseline-20261203-codegen-2aca0aa2; digest-verified snapshot da46d8b8c96286823da265f50fae4106dcc32c8673060aab670935f0e34c077a; private evidence sha256:bfcf84c255ccad5083c4036b4d629ad8f8a2994a7b82287444fb31e8ef3a7759.",
     "provenance": {
-      "baselineId": "pineforge-parity-baseline-20261130-engine-89cc5b0a",
-      "snapshotSha256": "bae7721488cf484e086953cd8ca9035026b199d852970e83fac5e380a85f7afc",
-      "populationSha256": "77fc77ba0e14c5c1b35984a97c50cb000fc38394e776b9af826bef8d14346eb7",
-      "engineCommit": "89cc5b0ab99335006938ded5ae576133ed68543e",
-      "codegenCommit": "9a97b4de64e8a261f58a2f4f0cf0e0cdfcc49345",
-      "promotionDate": "2026-11-30T09:23:45.000Z",
-      "privateEvidenceSha256": "90d513bfa53f0befa1dc1e19edfa6e4116f2509c5306e49c4d28e0fd3caf3d3b"
+      "baselineId": "pineforge-parity-baseline-20261203-codegen-2aca0aa2",
+      "snapshotSha256": "da46d8b8c96286823da265f50fae4106dcc32c8673060aab670935f0e34c077a",
+      "populationSha256": "00092045c645752cf691cd39e167806774d2a07eb6a798c4e697bfe77b741afe",
+      "engineCommit": "f8ae926571a54890699209d3dfd67ba466d04e32",
+      "codegenCommit": "2aca0aa279f83ff779d934e856613a0d5acfedf8",
+      "promotionDate": "2026-12-03T00:16:35.000Z",
+      "privateEvidenceSha256": "bfcf84c255ccad5083c4036b4d629ad8f8a2994a7b82287444fb31e8ef3a7759"
     },
-    "id": "pineforge-parity-baseline-20261130-engine-89cc5b0a",
-    "date": "2026-11-30",
-    "engineCommit": "89cc5b0ab99335006938ded5ae576133ed68543e",
-    "codegenCommit": "9a97b4de64e8a261f58a2f4f0cf0e0cdfcc49345",
-    "snapshotSha256": "bae7721488cf484e086953cd8ca9035026b199d852970e83fac5e380a85f7afc",
-    "populationSha256": "77fc77ba0e14c5c1b35984a97c50cb000fc38394e776b9af826bef8d14346eb7",
-    "population": 8011,
-    "anomaliesExcluded": 17,
-    "graded": 7993,
-    "excellent": 7933,
-    "strong": 45,
-    "belowStrong": 15,
+    "id": "pineforge-parity-baseline-20261203-codegen-2aca0aa2",
+    "date": "2026-12-03",
+    "engineCommit": "f8ae926571a54890699209d3dfd67ba466d04e32",
+    "codegenCommit": "2aca0aa279f83ff779d934e856613a0d5acfedf8",
+    "snapshotSha256": "da46d8b8c96286823da265f50fae4106dcc32c8673060aab670935f0e34c077a",
+    "populationSha256": "00092045c645752cf691cd39e167806774d2a07eb6a798c4e697bfe77b741afe",
+    "population": 10368,
+    "anomaliesExcluded": 106,
+    "graded": 10261,
+    "excellent": 9968,
+    "strong": 181,
+    "belowStrong": 112,
     "engineErrors": 1,
     "tiers": {
-      "excellent": 7933,
-      "strong": 45,
-      "moderate": 7,
-      "weak": 8,
-      "minimal": 0,
+      "excellent": 9968,
+      "strong": 181,
+      "moderate": 40,
+      "weak": 65,
+      "minimal": 7,
       "no-trades": 0
     },
     "scopes": {
@@ -49,45 +49,45 @@
         }
       },
       "closed": {
-        "graded": 7685,
-        "excellent": 7630,
-        "strong": 40,
-        "belowStrong": 15,
+        "graded": 9953,
+        "excellent": 9665,
+        "strong": 176,
+        "belowStrong": 112,
         "engineErrors": 0,
         "tiers": {
-          "excellent": 7630,
-          "strong": 40,
-          "moderate": 7,
-          "weak": 8,
-          "minimal": 0,
+          "excellent": 9665,
+          "strong": 176,
+          "moderate": 40,
+          "weak": 65,
+          "minimal": 7,
           "no-trades": 0
         }
       }
     },
-    "excellentPct": 99.25,
-    "strongPct": 0.56,
-    "excellentOrStrongPct": 99.81,
-    "markets": 9,
+    "excellentPct": 97.14,
+    "strongPct": 1.76,
+    "excellentOrStrongPct": 98.91,
+    "markets": 11,
     "timeframes": 2,
-    "lanes": 18,
+    "lanes": 20,
     "corpusProbes": 309,
-    "closedProbes": 7685,
+    "closedProbes": 9953,
     "hardLane": {
       "symbol": "BINANCE:ETHUSDT.P",
       "timeframe": "15",
-      "hardProbes": 1009,
+      "hardProbes": 1046,
       "corpusProbes": 309,
-      "closedProbes": 700,
-      "graded": 1008,
-      "excellent": 999,
-      "strong": 9,
-      "belowStrong": 0,
+      "closedProbes": 737,
+      "graded": 1045,
+      "excellent": 1035,
+      "strong": 8,
+      "belowStrong": 2,
       "engineErrors": 1,
       "tiers": {
-        "excellent": 999,
-        "strong": 9,
+        "excellent": 1035,
+        "strong": 8,
         "moderate": 0,
-        "weak": 0,
+        "weak": 2,
         "minimal": 0,
         "no-trades": 0
       }
@@ -96,19 +96,19 @@
       {
         "symbol": "BINANCE:ETHUSDT.P",
         "timeframe": "15",
-        "hardProbes": 1009,
+        "hardProbes": 1046,
         "corpusProbes": 309,
-        "closedProbes": 700,
-        "graded": 1008,
-        "excellent": 999,
-        "strong": 9,
-        "belowStrong": 0,
+        "closedProbes": 737,
+        "graded": 1045,
+        "excellent": 1035,
+        "strong": 8,
+        "belowStrong": 2,
         "engineErrors": 1,
         "tiers": {
-          "excellent": 999,
-          "strong": 9,
+          "excellent": 1035,
+          "strong": 8,
           "moderate": 0,
-          "weak": 0,
+          "weak": 2,
           "minimal": 0,
           "no-trades": 0
         }
@@ -118,17 +118,17 @@
         "timeframe": "15",
         "hardProbes": 0,
         "corpusProbes": 0,
-        "closedProbes": 673,
-        "graded": 673,
-        "excellent": 668,
-        "strong": 5,
-        "belowStrong": 0,
+        "closedProbes": 799,
+        "graded": 799,
+        "excellent": 793,
+        "strong": 4,
+        "belowStrong": 2,
         "engineErrors": 0,
         "tiers": {
-          "excellent": 668,
-          "strong": 5,
+          "excellent": 793,
+          "strong": 4,
           "moderate": 0,
-          "weak": 0,
+          "weak": 2,
           "minimal": 0,
           "no-trades": 0
         }
@@ -175,40 +175,40 @@
       }
     ],
     "otherMarkets": {
-      "lanes": 14,
-      "markets": 7,
+      "lanes": 16,
+      "markets": 9,
       "additionalTimeframes": 0,
       "hardProbes": 0,
       "corpusProbes": 0,
-      "closedProbes": 5256,
-      "graded": 5256,
-      "excellent": 5214,
-      "strong": 30,
-      "belowStrong": 12,
+      "closedProbes": 7361,
+      "graded": 7361,
+      "excellent": 7088,
+      "strong": 168,
+      "belowStrong": 105,
       "engineErrors": 0,
       "tiers": {
-        "excellent": 5214,
-        "strong": 30,
-        "moderate": 5,
-        "weak": 7,
-        "minimal": 0,
+        "excellent": 7088,
+        "strong": 168,
+        "moderate": 38,
+        "weak": 60,
+        "minimal": 7,
         "no-trades": 0
       },
       "timeframes": [
         {
           "timeframe": "15",
-          "lanes": 7,
-          "graded": 3081,
-          "excellent": 3046,
-          "strong": 27,
-          "belowStrong": 8,
+          "lanes": 9,
+          "graded": 5186,
+          "excellent": 4920,
+          "strong": 165,
+          "belowStrong": 101,
           "engineErrors": 0,
           "tiers": {
-            "excellent": 3046,
-            "strong": 27,
-            "moderate": 3,
-            "weak": 5,
-            "minimal": 0,
+            "excellent": 4920,
+            "strong": 165,
+            "moderate": 36,
+            "weak": 58,
+            "minimal": 7,
             "no-trades": 0
           }
         },
@@ -231,7 +231,7 @@
         }
       ]
     },
-    "tvTradesCompared": 4695544,
+    "tvTradesCompared": 5422867,
     "tvTradesComparedSource": "Sum over the graded probes of this baseline of the trades compared with TradingView, each probe counted once; a position closed in several parts counts once; trades still open at the end of TradingView's list are excluded."
   },
   "releases": {
@@ -4457,6 +4457,241 @@
                 "strong": 0,
                 "moderate": 0,
                 "weak": 0,
+                "minimal": 0,
+                "no-trades": 0
+              }
+            }
+          ]
+        }
+      }
+    },
+    "1.15.0": {
+      "source": "https://github.com/pineforge-4pass/pineforge-engine/blob/v1.15.0/README.md#validation-scoreboard",
+      "scoreboard": {
+        "source": "Registry baseline pineforge-parity-baseline-20261203-release-tag-5d09777f; digest-verified snapshot 5d09777f59899eea85c5127e5db25626e576009cd346b38db15cc43d6b3f36c0; private evidence sha256:4d4a4ed3cd34c2681d991518390e6b15666789358d0d94fdc3dd88052f31e8ae.",
+        "provenance": {
+          "baselineId": "pineforge-parity-baseline-20261203-release-tag-5d09777f",
+          "snapshotSha256": "5d09777f59899eea85c5127e5db25626e576009cd346b38db15cc43d6b3f36c0",
+          "populationSha256": "00092045c645752cf691cd39e167806774d2a07eb6a798c4e697bfe77b741afe",
+          "engineCommit": "f8ae926571a54890699209d3dfd67ba466d04e32",
+          "codegenCommit": "679a524a10557c50526d991068939d89070712b7",
+          "promotionDate": "2026-12-03T02:45:48.851Z",
+          "privateEvidenceSha256": "4d4a4ed3cd34c2681d991518390e6b15666789358d0d94fdc3dd88052f31e8ae"
+        },
+        "id": "pineforge-parity-baseline-20261203-release-tag-5d09777f",
+        "date": "2026-12-03",
+        "engineCommit": "f8ae926571a54890699209d3dfd67ba466d04e32",
+        "codegenCommit": "679a524a10557c50526d991068939d89070712b7",
+        "snapshotSha256": "5d09777f59899eea85c5127e5db25626e576009cd346b38db15cc43d6b3f36c0",
+        "populationSha256": "00092045c645752cf691cd39e167806774d2a07eb6a798c4e697bfe77b741afe",
+        "population": 10368,
+        "anomaliesExcluded": 106,
+        "graded": 10261,
+        "excellent": 9968,
+        "strong": 181,
+        "belowStrong": 112,
+        "engineErrors": 1,
+        "tiers": {
+          "excellent": 9968,
+          "strong": 181,
+          "moderate": 40,
+          "weak": 65,
+          "minimal": 7,
+          "no-trades": 0
+        },
+        "scopes": {
+          "corpus": {
+            "graded": 308,
+            "excellent": 303,
+            "strong": 5,
+            "belowStrong": 0,
+            "engineErrors": 1,
+            "tiers": {
+              "excellent": 303,
+              "strong": 5,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          "closed": {
+            "graded": 9953,
+            "excellent": 9665,
+            "strong": 176,
+            "belowStrong": 112,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 9665,
+              "strong": 176,
+              "moderate": 40,
+              "weak": 65,
+              "minimal": 7,
+              "no-trades": 0
+            }
+          }
+        },
+        "excellentPct": 97.14,
+        "strongPct": 1.76,
+        "excellentOrStrongPct": 98.91,
+        "markets": 11,
+        "timeframes": 2,
+        "lanes": 20,
+        "corpusProbes": 309,
+        "closedProbes": 9953,
+        "hardLane": {
+          "symbol": "BINANCE:ETHUSDT.P",
+          "timeframe": "15",
+          "hardProbes": 1046,
+          "corpusProbes": 309,
+          "closedProbes": 737,
+          "graded": 1045,
+          "excellent": 1035,
+          "strong": 8,
+          "belowStrong": 2,
+          "engineErrors": 1,
+          "tiers": {
+            "excellent": 1035,
+            "strong": 8,
+            "moderate": 0,
+            "weak": 2,
+            "minimal": 0,
+            "no-trades": 0
+          }
+        },
+        "pairs": [
+          {
+            "symbol": "BINANCE:ETHUSDT.P",
+            "timeframe": "15",
+            "hardProbes": 1046,
+            "corpusProbes": 309,
+            "closedProbes": 737,
+            "graded": 1045,
+            "excellent": 1035,
+            "strong": 8,
+            "belowStrong": 2,
+            "engineErrors": 1,
+            "tiers": {
+              "excellent": 1035,
+              "strong": 8,
+              "moderate": 0,
+              "weak": 2,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:BTCUSDT",
+            "timeframe": "15",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 799,
+            "graded": 799,
+            "excellent": 793,
+            "strong": 4,
+            "belowStrong": 2,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 793,
+              "strong": 4,
+              "moderate": 0,
+              "weak": 2,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:BTCUSDT",
+            "timeframe": "1D",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 516,
+            "graded": 516,
+            "excellent": 513,
+            "strong": 1,
+            "belowStrong": 2,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 513,
+              "strong": 1,
+              "moderate": 1,
+              "weak": 1,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:ETHUSDT.P",
+            "timeframe": "1D",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 540,
+            "graded": 540,
+            "excellent": 539,
+            "strong": 0,
+            "belowStrong": 1,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 539,
+              "strong": 0,
+              "moderate": 1,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          }
+        ],
+        "otherMarkets": {
+          "lanes": 16,
+          "markets": 9,
+          "additionalTimeframes": 0,
+          "hardProbes": 0,
+          "corpusProbes": 0,
+          "closedProbes": 7361,
+          "graded": 7361,
+          "excellent": 7088,
+          "strong": 168,
+          "belowStrong": 105,
+          "engineErrors": 0,
+          "tiers": {
+            "excellent": 7088,
+            "strong": 168,
+            "moderate": 38,
+            "weak": 60,
+            "minimal": 7,
+            "no-trades": 0
+          },
+          "timeframes": [
+            {
+              "timeframe": "15",
+              "lanes": 9,
+              "graded": 5186,
+              "excellent": 4920,
+              "strong": 165,
+              "belowStrong": 101,
+              "engineErrors": 0,
+              "tiers": {
+                "excellent": 4920,
+                "strong": 165,
+                "moderate": 36,
+                "weak": 58,
+                "minimal": 7,
+                "no-trades": 0
+              }
+            },
+            {
+              "timeframe": "1D",
+              "lanes": 7,
+              "graded": 2175,
+              "excellent": 2168,
+              "strong": 3,
+              "belowStrong": 4,
+              "engineErrors": 0,
+              "tiers": {
+                "excellent": 2168,
+                "strong": 3,
+                "moderate": 2,
+                "weak": 2,
                 "minimal": 0,
                 "no-trades": 0
               }
