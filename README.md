@@ -48,7 +48,7 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 | Input | Effect |
 |-------|--------|
 | `/in/strategy.pine` | PineScript v6 source, transpiled in the container (preferred). |
-| `/in/strategy.cpp` | A pre-transpiled translation unit, used when there is no `.pine`. Provide exactly one of the two. |
+| `/in/strategy.cpp` | A pre-transpiled translation unit, used when there is no `.pine`, with a matching `PINEFORGE_STRATEGY_CPP_SHA256` required by default. Provide exactly one of the two. |
 | `-e PINEFORGE_TRANSPILE_ONLY=1` | Transpile `/in/strategy.pine` and print the C++ on stdout; no compile, no backtest, no OHLCV needed. |
 | `-e PINEFORGE_INPUTS='{"Fast Length": "8"}'` | `input.*()` name → value overrides. |
 | `-e PINEFORGE_OVERRIDES='{"default_qty_value": "5"}'` | `strategy()` header overrides (`initial_capital`, `commission_value`, `pyramiding`, ...). |
@@ -59,10 +59,10 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 
 | Exit code | Meaning |
 |-----------|---------|
-| `0` | Success (JSON report on stdout, or C++ in transpile-only mode). |
-| `2` | A required input mount is missing. |
-| `3` | The generated C++ failed to compile. |
-| `4` | The backtest failed; a structured `{"engine":"pineforge","error":"..."}` is printed on stdout (for example when `PINEFORGE_SCRIPT_TF` is finer than `PINEFORGE_INPUT_TF`). |
+| `0` | Success (JSON report on stdout, C++ in transpile-only mode, or empty build-only stdout). |
+| `2` | A required input mount is missing or the mounted C++ is refused for lack of a matching `PINEFORGE_STRATEGY_CPP_SHA256`. |
+| `3` | The generated C++ failed to compile, or copying the mounted C++ or binding the request-feed inventory failed. |
+| `4` | A backtest, compile-guard or build-only request/manifest failure; a structured `{"engine":"pineforge","error":"...","code":"<code>","args":{...}}` is printed on stdout (for example when `PINEFORGE_SCRIPT_TF` is finer than `PINEFORGE_INPUT_TF`). |
 | `5` | The transpile failed (unsupported construct, syntax error or a script that is not PineScript v6). |
 
 To see what a given image contains, read its labels (or the `PINEFORGE_*`
@@ -79,7 +79,7 @@ A script that calls `request.security` on another symbol (`"BINANCE:ETHUSDT"`,
 or an `input.symbol`) reads that symbol's own bars, never the chart's. Without
 them, or when the index lacks the requested symbol string or timeframe, the run
 stops where the request's value is read: exit `4`, with
-`{"engine":"pineforge","error":"request.security(...) at line N: no data is pinned for this request, and its value was read"}`
+`{"engine":"pineforge","error":"request.security(...) at line N: no data is pinned for this request, and its value was read","code":"<code>","args":{...}}`
 on stdout. From 1.1.0 the image installs those bars from the JSON index that
 `PINEFORGE_SYMBOL_FEEDS` names (the harness's `--symbol-feeds`); the published
 images up to 1.0.1 ignore the variable.
@@ -105,7 +105,7 @@ docker run --rm \
   suffix included: `BINANCE:ETHUSDT`, `ETHUSDT` and `BINANCE:ETHUSDT.P` are three
   symbols. For an `input.symbol` it is the input's value (its default, or the
   `PINEFORGE_INPUTS` override).
-- `feeds` holds one CSV per timeframe the script requests, in the format of
+- `feeds` holds one feed per timeframe the script requests, a `.bin` file or a CSV in the format of
   `/in/ohlcv.csv`, with paths relative to the index. Timeframes use the engine's
   spelling: whole minutes as a bare integer (`"240"`, not `"4h"`), else
   `<n>D|W|M|S`, a bare `D`/`W`/`M`/`S` meaning `1D`/`1W`/`1M`/`1S`. Nothing is
@@ -115,9 +115,9 @@ docker run --rm \
   `currency` and `mintick` are what `syminfo.*` reads inside the request, where
   `syminfo.tickerid` is the key itself.
 - The chart must be its own input (`PINEFORGE_SCRIPT_TF` unset or equal to the
-  input timeframe). At most 256 symbols and 256 feeds.
+  input timeframe). Symbol and feed counts are unlimited by default; `PINEFORGE_MAX_SYMBOL_FEEDS` limits both counts (0 = unlimited), and `PINEFORGE_TV_COMPAT` supplies a default limit of 256 when no explicit limit is set.
 - An index or feed the harness cannot install fails the run before it starts:
-  exit `4`, one `{"engine":"pineforge","error":"--symbol-feeds: ..."}` line.
+  exit `4`, one `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused","args":{"reason":"..."}}` line (for example, a harness refusal).
 - What was installed is recorded as `applied_runtime.symbol_feeds`, so the
   fingerprint digest differs from a run without it. Unset, the report is what it
   was without the variable.
@@ -160,8 +160,8 @@ is the release tag, with its `v`: `v1.0.0`).
 {engine, codegen, HPO} releases → existing producer events → handle-upstream.yml
   → lockstep VERSION + tag push (App) → operator dispatch on main with tag input
   → publish.yml: guard tag shape, existence and ancestry → build verified SHA
-  → release-finalize.yml: packages + measured release facts + immutable manifest
-  → pineforge-release → consumer PR → own CI + E2E → merge/deploy → served receipt
+  → release-finalize.yml: packages + facts (stable: measured release facts; prerelease: validated main snapshot) + immutable manifest
+  → release-pair (compute validates; no deployment or receipt) / pineforge-release → consumer PR → own CI + E2E → merge/deploy → served receipt
   → release-receipts.yml → neutral aggregate status and owner issue
 ```
 
@@ -173,8 +173,8 @@ is the release tag, with its `v`: `v1.0.0`).
   first checks the release tag's shape, existence and reachability from main.
   It checks out the verified commit SHA, checks the pair, waits for upstream
   artifacts, builds a multi-arch candidate and verifies both child
-  digests. `release-finalize.yml` binds package identities and measured release
-  facts before publishing the immutable manifest, fixed/moving tags and
+  digests. `release-finalize.yml` binds package identities and facts (stable: measured release facts;
+  prerelease: validated main snapshot) before publishing the immutable manifest, fixed/moving tags and
   `pineforge-release` with the [release-ready/v1 payload](docs/release-chain.md).
   It supports offline, hosted, application, web, data and license roles; only
   explicitly upgraded receivers are enabled. Private targets are configured in the
@@ -199,7 +199,7 @@ The `authz` jobs use `runs-on: ubuntu-24.04`; the other jobs use
 `runs-on: ubuntu-latest`, including candidate preparation, receipt planning and failure reporting, with these CI runner assignments: `python-test.yml` jobs `changes`, `fingerprint-canonical`, `description-renderer`, `release-ready-replay` and `release-ready` use `runs-on: ubuntu-24.04` for every configured event, including pushes to `main` and `master`. `facts-validate.yml` job `validate` uses `runs-on: ubuntu-24.04` for pull requests and pushes to `main`.
 Those other jobs use `ubuntu-latest` as a standing exception for this repository.
 The [release runner policy](docs/release-chain.md#release-runner-isolation) lists
-the jobs and the class boundary.
+the jobs (except `release-attempt-cleanup`, `report-compute-configuration-error` and `redeliver`) and the class boundary.
 
 The rules live in `scripts/release_pair.py` (unit-tested in `tests/`).
 `tools/release-dry-run/` replays the current handler and readiness graph offline,
@@ -247,7 +247,7 @@ Operators may trigger events manually with their own gh login; no personal token
 The automatic release chain's candidate/readiness gates, immutable event
 contract, consumer completion adapter and supervisor setup are documented in
 [docs/release-chain.md](docs/release-chain.md). Releases fan out only after the
-combined image, package identities and measured release facts are ready.
+combined image, package identities and facts (stable: measured release facts; prerelease: validated main snapshot) are ready.
 
 ## Image tags
 
@@ -469,7 +469,7 @@ Publishing validates both bound artifact digests before passing
 `HPO_WHEEL_SHA256` and `HPO_SDIST_SHA256` to every HPO build, and the Dockerfile
 refuses by name a build that lacks either. The native source
 is checked against the sdist digest before extraction and compilation. These
-per-release artifact pins are declared in `scripts/release_sources.py`, separate
+per-release artifact pins come from verified producer bindings (argument mappings in `scripts/release_sources.py`), separate
 from the six Debian toolchain versions below.
 The 1.10.0 engine/codegen/HPO producer triple and both HPO artifact pins stay
 unchanged by the Debian packaging refresh.
