@@ -18,6 +18,7 @@ jobs:
   plan:
     # pineforge-release runs on GitHub-hosted runners; standing exception for this repository
     runs-on: ubuntu-latest
+    environment: release-automation
     env:
       PF_CI_LABELS: '["self-hosted","pf-ci","pf-ci-x64"]'
     permissions:
@@ -29,10 +30,16 @@ jobs:
         with:
           ref: main
           persist-credentials: false
+      - name: Check which consumers have a receipt policy
+        id: policy
+        env:
+          RELEASE_RECEIPT_POLICY: ${{ secrets.RELEASE_RECEIPT_POLICY }}
+        run: python3 scripts/release_receipts.py policy-status
       - id: plan
         # signal omits DELIVERY_ONLY roles (compute): no policy, token or polling.
         env:
           GH_TOKEN: ${{ github.token }}
+          RECEIPT_POLICY_CONFIGURED: ${{ steps.policy.outputs.configured }}
           RELEASE_READY_CONSUMERS: ${{ vars.RELEASE_READY_CONSUMERS }}
           RELEASE_READY_EXCLUDE: ${{ vars.RELEASE_READY_EXCLUDE }}
           FACTS_WEB_DISPATCH_ENABLED: ${{ vars.FACTS_WEB_DISPATCH_ENABLED }}
