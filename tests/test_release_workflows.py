@@ -2164,6 +2164,33 @@ class ReceiptCollectorWorkflowTest(unittest.TestCase):
         with self.assertRaisesRegex(AssertionError, "configured receipt roles"):
             self.assert_configured_collectors(mutant)
 
+    def test_verify_uses_only_consumers_kept_by_the_policy_check(self):
+        workflow = _workflow("release-receipts.yml")
+        plan, verify = (workflow["jobs"][job] for job in ("plan", "verify"))
+        self.assertEqual(plan.get("environment"), "release-automation")
+        steps = {step.get("id"): step for step in plan["steps"]}
+        secret = "${{ secrets.RELEASE_RECEIPT_POLICY }}"
+        self.assertEqual(steps["policy"]["env"], {"RELEASE_RECEIPT_POLICY": secret})
+        self.assertEqual(steps["policy"]["run"], "python3 scripts/release_receipts.py policy-status")
+        self.assertEqual(json.dumps(plan).count(secret), 1)
+        self.assertLess(plan["steps"].index(steps["policy"]), plan["steps"].index(steps["plan"]))
+        planner = steps["plan"]
+        self.assertEqual(planner["env"]["RECEIPT_POLICY_CONFIGURED"], "${{ steps.policy.outputs.configured }}")
+        self.assertEqual(planner["run"].splitlines()[-2:], [
+            'python3 scripts/release_receipts.py signal --output "$RUNNER_TEMP/consumers.json"',
+            'echo "consumers=$(cat "$RUNNER_TEMP/consumers.json")" >> "$GITHUB_OUTPUT"',
+        ])
+        self.assertEqual(plan["outputs"], {"consumers": "${{ steps.plan.outputs.consumers }}"})
+        self.assertEqual(verify["environment"], "release-automation")
+        self.assertEqual(verify["needs"], "plan")
+        self.assertEqual(verify["if"], "needs.plan.outputs.consumers != '[]'")
+        self.assertEqual(verify["strategy"]["matrix"], {"include": "${{ fromJSON(needs.plan.outputs.consumers) }}"})
+        [(job, _, collector)] = self.collectors(workflow)
+        self.assertEqual(job, "verify")
+        self.assertEqual(collector["env"]["CONSUMER"], "${{ matrix.consumer }}")
+        self.assertEqual(collector["env"]["RUN_ID"], "${{ matrix.run_id }}")
+        self.assertEqual(collector["env"]["RELEASE_RECEIPT_POLICY"], secret)
+
     # Step 1 must not alter the shared consumer token: hosted reads must remain independent of
     # the application installation's Deployments permission, which has not been granted yet.
     RECEIPT_TOKEN_PERMISSIONS = {

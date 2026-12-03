@@ -1310,6 +1310,27 @@ def signal_targets(signal, enabled):
     return [{"consumer": signal["consumer"], "run_id": str(signal["run_id"])}]
 
 
+def write_policy_status():
+    profiles = decode(os.environ.get("RELEASE_RECEIPT_POLICY") or "{}")
+    require(type(profiles) is dict, "consumer evidence policy must be an object")
+    configured = {role: role in profiles for role in RECEIPT_ROLES}
+    with Path(os.environ["GITHUB_OUTPUT"]).open("ab") as output:
+        output.write(b"configured=" + canonical(configured))
+
+
+def filter_signal_targets(targets, configured):
+    keys(configured, RECEIPT_ROLES)
+    require(all(type(value) is bool for value in configured.values()), "consumer policy status must be boolean")
+    kept = []
+    for target in targets:
+        role = target["consumer"]
+        if configured[role]:
+            kept.append(target)
+        else:
+            print(f"::notice::{role}: dormant: consumer policy not configured", file=sys.stderr)
+    return kept
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest="cmd", required=True)
@@ -1321,9 +1342,12 @@ def main():
         p.add_argument("--" + name, required=True)
     p = sub.add_parser("signal")
     p.add_argument("--output", required=True)
+    sub.add_parser("policy-status")
     args = parser.parse_args()
     try:
-        if args.cmd == "signal":
+        if args.cmd == "policy-status":
+            write_policy_status()
+        elif args.cmd == "signal":
             enabled = receipt_roles()
             event = decode(Path(os.environ["GITHUB_EVENT_PATH"]).read_bytes())
             if os.environ["GITHUB_EVENT_NAME"] == "repository_dispatch":
@@ -1331,6 +1355,8 @@ def main():
                 targets = signal_targets(signal, enabled)
             else:
                 targets = [{"consumer": role, "run_id": "0"} for role in enabled]
+            if "RECEIPT_POLICY_CONFIGURED" in os.environ:
+                targets = filter_signal_targets(targets, decode(os.environ["RECEIPT_POLICY_CONFIGURED"]))
             # This workflow is serialized. Create the audit bucket before the
             # parallel web/license collectors can race to create two drafts.
             if any(target["consumer"] in ("web", "license") for target in targets):

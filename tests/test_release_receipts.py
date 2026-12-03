@@ -14,11 +14,12 @@ import io
 import json
 import os
 import sys
+import tempfile
 import unittest
 import zipfile
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 from urllib.parse import parse_qs
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -377,6 +378,83 @@ class ReceiptCollectionTests(unittest.TestCase):
                 self.assertEqual(receipts.main(), 1)
             self.assertIn("consumer evidence invalid or unavailable; no verified state recorded", output.getvalue())
             self.assertIn(str(error), output.getvalue())
+
+
+class ReceiptSignalTests(unittest.TestCase):
+    def cli(self, args, env):
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.dict(os.environ, env, clear=True), redirect_stdout(stdout), redirect_stderr(stderr), \
+                patch.object(sys, "argv", ["release_receipts.py", *args]):
+            try:
+                code = receipts.main()
+            except SystemExit as error:
+                code = error.code
+        return code, stdout.getvalue(), stderr.getvalue()
+
+    def policy_status(self, raw):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "output"
+            output.touch()
+            env = {"GITHUB_OUTPUT": str(output)}
+            if raw is not None:
+                env["RELEASE_RECEIPT_POLICY"] = raw
+            self.assertEqual(self.cli(["policy-status"], env), (0, "", ""))
+            return output.read_text()
+
+    def signal(self, enabled, configured, callback=None):
+        with tempfile.TemporaryDirectory() as directory:
+            event, output = (Path(directory) / name for name in ("event.json", "consumers.json"))
+            event.write_text(json.dumps({"client_payload": callback} if callback else {}))
+            env = {
+                "GITHUB_EVENT_NAME": "repository_dispatch" if callback else "schedule",
+                "GITHUB_EVENT_PATH": str(event),
+                "RELEASE_READY_CONSUMERS": enabled,
+                "RECEIPT_POLICY_CONFIGURED": configured,
+            }
+            with patch.object(receipts, "Store") as store, patch.object(receipts, "Client"):
+                code, stdout, stderr = self.cli(["signal", "--output", str(output)], env)
+            self.assertEqual(code, 0, stderr)
+            return json.loads(output.read_bytes()), stdout + stderr, store
+
+    def test_signal_omits_each_consumer_without_a_policy_and_names_it(self):
+        for keep in ((), ("offline",)):
+            with self.subTest(keep=keep):
+                configured = {role: role in keep for role in contract.RECEIPT_ROLES}
+                targets, notices, store = self.signal("offline,web", json.dumps(configured))
+                self.assertEqual(targets, [{"consumer": role, "run_id": "0"} for role in keep])
+                self.assertEqual(notices.splitlines(), [
+                    f"::notice::{role}: dormant: consumer policy not configured"
+                    for role in ("offline", "web") if role not in keep])
+                store.assert_not_called()
+
+    def test_configured_consumer_keeps_its_callback_and_fails_for_a_missing_receipt(self):
+        policy = json.dumps({"license": POLICY})
+        configured = self.policy_status(policy).removeprefix("configured=").strip()
+        callback = {"schema": "pineforge/consumer-signal/v1", "consumer": "license",
+                    "release_version": None, "run_id": 1}
+        targets, notices, store = self.signal("license", configured, callback)
+        self.assertEqual(targets, [{"consumer": "license", "run_id": str(callback["run_id"])}])
+        self.assertEqual(notices, "")
+        store.return_value.facts.assert_called_once_with()
+
+        client, audit = Mock(), MemoryStore()
+        client.api.side_effect = [{"full_name": REPO},
+                                  {"id": callback["run_id"], "path": ".github/workflows/" + POLICY["workflow"]},
+                                  {"artifacts": []}]
+        target, = targets
+        with patch.dict(os.environ, {"TARGET_REPOSITORY": "fixture", "RELEASE_RECEIPT_POLICY": policy},
+                        clear=True), self.assertRaisesRegex(contract.Invalid, "^callback has no receipt artifact$"):
+            receipts.collect(client, client, audit, target["consumer"], int(target["run_id"]))
+        self.assertEqual(audit.writes, [])
+
+    def test_policy_status_emits_only_a_boolean_for_each_known_role(self):
+        sentinel = "private-receipt-policy-example"
+        for raw, present in ((None, ()), ("", ()), ("{}", ()),
+                             (json.dumps({"offline": sentinel, "web": None, sentinel: True}), ("offline", "web"))):
+            with self.subTest(present=present):
+                flags = {role: role in present for role in contract.RECEIPT_ROLES}
+                self.assertEqual(self.policy_status(raw),
+                                 "configured=" + json.dumps(flags, sort_keys=True, separators=(",", ":")) + "\n")
 
 
 if __name__ == "__main__":
