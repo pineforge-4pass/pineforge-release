@@ -283,7 +283,9 @@ The `io.pineforge.sources.notice` and `io.pineforge.sources.url` image labels
 identify the notice and release page. A local build with `RELEASE_VERSION=unknown`
 uses the general releases page in its notice and adds a local-build line.
 
-[BIZ licence statement placeholder: BIZ will supply the approved licence statement.]
+Licence terms for the repository are in [License](#license); the HPO image's bundled
+components and their licence files are listed in
+[HPO command and bundled licences](#hpo-command-and-bundled-licences).
 
 A release's source assets are never deleted while its image remains on ghcr.
 
@@ -484,9 +486,20 @@ copied from `/usr/share/doc/<package>/copyright` before documentation cleanup.
 `docker/LICENSE-SHA256SUMS` records every copied file; the build rejects missing
 entries, remaining box-run placeholders or any `sha256sum -c` difference.
 
-**OWNER/LEGAL PLACEHOLDER:** [State how GPL toolchain sources are obtainable at
-the exact pinned Debian versions, including source-package names and the
-approved source-availability wording.]
+Source code for GPL-licensed components. The release image includes software
+from Debian GNU/Linux 13 (trixie), among it the GNU C/C++ compiler (gcc/g++
+14.2.0) and GNU binutils 2.44. Each package is distributed under its own
+licence, recorded in the image at `/usr/share/doc/<package>/copyright`. For
+every release, the complete corresponding source code of every Debian package in
+the image, at the exact version installed, is published at no charge as release
+assets of this repository. Each release's notes link its SOURCES.list, which
+names every source package, its version and its SHA-256, and the release that
+holds those source files. The publish workflow checks that this source set is
+published before it builds and pushes an image. These source assets stay
+available for at least three years after the last release that ships them. The
+same packages can also be obtained from https://snapshot.debian.org/ under the
+listed names and versions. To ask for the sources in another way, open an issue
+in this repository.
 
 The box runs `tests/test_release_hpo_image.py` (the CI test job discovers `test_release_*.py`). Its resolution check needs
 `PINEFORGE_HPO_REJECTED_WHEEL` (the real 0.13.2 wheel) and
