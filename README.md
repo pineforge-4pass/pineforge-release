@@ -249,7 +249,19 @@ source set while no tag exists yet.
      --release-assets source-assets.json --sources-list <list asset>
    ```
 
-Tag only when steps 3 and 4 pass.
+5. For a tag of this repository, confirm that npm serves the codegen browser
+   package at the codegen version the candidate pins; the release stays a
+   draft until it does, because finalize reads it from the registry:
+
+   ```
+   npm view @pineforge/codegen-pyodide@<codegen version> version
+   ```
+
+   If it is missing, dispatch codegen `publish-pyodide.yml` for that tag (a
+   dry run, then `dry_run=false`) and wait until the command above prints the
+   version.
+
+Tag only when steps 3, 4 and 5 pass.
 
 ## Pairing and prereleases
 
