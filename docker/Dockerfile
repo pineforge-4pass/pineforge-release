@@ -120,27 +120,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
         tzdata-legacy \
     && rm -rf /var/lib/apt/lists/* /usr/share/man /usr/share/locale /usr/share/info
 
-# --- sources notice (begin)
-# Keep copyright files and symlinks (including package doc directory aliases).
-RUN set -eu; \
-    if [ -d /usr/share/doc ]; then \
-      find /usr/share/doc -type f ! -name copyright -delete; \
-      find /usr/share/doc -xtype l -delete; \
-      find /usr/share/doc -depth -type d -empty -delete; \
-    fi
-COPY docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in
-LABEL io.pineforge.sources.notice="/usr/share/doc/pineforge/SOURCES.txt" \
-      io.pineforge.sources.url="https://github.com/pineforge-4pass/pineforge-release/releases/tag/${RELEASE_VERSION}"
-RUN set -eu; \
-    mkdir -p /usr/share/doc/pineforge; \
-    if [ "${RELEASE_VERSION}" = unknown ]; then \
-      sed 's|/releases/tag/@RELEASE_VERSION@|/releases|g' /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
-      printf '%s\n' 'Local build: use the releases page to locate mirrored Debian sources.' >> /usr/share/doc/pineforge/SOURCES.txt; \
-    else \
-      sed "s|@RELEASE_VERSION@|${RELEASE_VERSION}|g" /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
-    fi; \
-    rm /tmp/pineforge-SOURCES.txt.in
-# --- sources notice (end)
 RUN mkdir -p /opt/pineforge/bin
 COPY --from=engine  /opt/pineforge/lib       /opt/pineforge/lib
 COPY --from=engine  /opt/pineforge/include   /opt/pineforge/include
@@ -259,6 +238,34 @@ RUN useradd -r -u 10001 -s /usr/sbin/nologin pineforge
 USER 10001
 
 ENTRYPOINT ["/opt/pineforge/bin/entrypoint.sh"]
+
+# --- release runtime: render the source notice after the shared base ----------
+# release carries no source notice: build default or hpo.
+FROM release AS release-notice
+USER root
+# --- sources notice (begin)
+# Keep copyright files and symlinks (including package doc directory aliases).
+RUN set -eu; \
+    if [ -d /usr/share/doc ]; then \
+      find /usr/share/doc -type f ! -name copyright -delete; \
+      find /usr/share/doc -xtype l -delete; \
+      find /usr/share/doc -depth -type d -empty -delete; \
+    fi
+COPY docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in
+ARG SOURCE_RELEASE_TAG=
+LABEL io.pineforge.sources.notice="/usr/share/doc/pineforge/SOURCES.txt" \
+      io.pineforge.sources.url="https://github.com/pineforge-4pass/pineforge-release/releases${SOURCE_RELEASE_TAG:+/tag/}${SOURCE_RELEASE_TAG}"
+RUN set -eu; \
+    mkdir -p /usr/share/doc/pineforge; \
+    if [ -z "${SOURCE_RELEASE_TAG-}" ]; then \
+      sed 's|/releases/tag/@RELEASE_VERSION@|/releases|g' /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
+      printf '%s\n' 'Local build: use the releases page to locate mirrored Debian sources.' >> /usr/share/doc/pineforge/SOURCES.txt; \
+    else \
+      sed "s|@RELEASE_VERSION@|${SOURCE_RELEASE_TAG}|g" /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
+    fi; \
+    rm /tmp/pineforge-SOURCES.txt.in
+# --- sources notice (end)
+USER 10001
 
 # --- HPO wheel: resolve with installed codegen before the separate install ---
 FROM codegen AS hpo-wheel
@@ -392,27 +399,6 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       "binutils=${HPO_BINUTILS_VERSION}" "libeigen3-dev=${HPO_EIGEN_VERSION}" \
     && rm -rf /var/lib/apt/lists/* /usr/share/man /usr/share/locale /usr/share/info
 
-# --- sources notice (begin)
-# Keep copyright files and symlinks (including package doc directory aliases).
-RUN set -eu; \
-    if [ -d /usr/share/doc ]; then \
-      find /usr/share/doc -type f ! -name copyright -delete; \
-      find /usr/share/doc -xtype l -delete; \
-      find /usr/share/doc -depth -type d -empty -delete; \
-    fi
-COPY docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in
-LABEL io.pineforge.sources.notice="/usr/share/doc/pineforge/SOURCES.txt" \
-      io.pineforge.sources.url="https://github.com/pineforge-4pass/pineforge-release/releases/tag/${RELEASE_VERSION}"
-RUN set -eu; \
-    mkdir -p /usr/share/doc/pineforge; \
-    if [ "${RELEASE_VERSION}" = unknown ]; then \
-      sed 's|/releases/tag/@RELEASE_VERSION@|/releases|g' /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
-      printf '%s\n' 'Local build: use the releases page to locate mirrored Debian sources.' >> /usr/share/doc/pineforge/SOURCES.txt; \
-    else \
-      sed "s|@RELEASE_VERSION@|${RELEASE_VERSION}|g" /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
-    fi; \
-    rm /tmp/pineforge-SOURCES.txt.in
-# --- sources notice (end)
 COPY --from=hpo-toolchain /opt/pineforge/licenses /opt/pineforge/licenses
 COPY --from=hpo-wheel /opt/hpo              /opt/pineforge/hpo
 COPY --from=hpo-wheel /opt/hpo-licenses     /opt/pineforge/licenses
@@ -445,9 +431,31 @@ ENV PYTHONPATH=/opt/pineforge/pycodegen:/opt/pineforge/hpo \
 # HPO's default artifact cache is ~/.cache/pineforge/hpo; only that new
 # directory needs to be writable by the existing unprivileged image user.
 RUN install -d -o 10001 /home/pineforge/.cache/pineforge/hpo
+# --- sources notice (begin)
+# Keep copyright files and symlinks (including package doc directory aliases).
+RUN set -eu; \
+    if [ -d /usr/share/doc ]; then \
+      find /usr/share/doc -type f ! -name copyright -delete; \
+      find /usr/share/doc -xtype l -delete; \
+      find /usr/share/doc -depth -type d -empty -delete; \
+    fi
+COPY docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in
+ARG SOURCE_RELEASE_TAG=
+LABEL io.pineforge.sources.notice="/usr/share/doc/pineforge/SOURCES.txt" \
+      io.pineforge.sources.url="https://github.com/pineforge-4pass/pineforge-release/releases${SOURCE_RELEASE_TAG:+/tag/}${SOURCE_RELEASE_TAG}"
+RUN set -eu; \
+    mkdir -p /usr/share/doc/pineforge; \
+    if [ -z "${SOURCE_RELEASE_TAG-}" ]; then \
+      sed 's|/releases/tag/@RELEASE_VERSION@|/releases|g' /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
+      printf '%s\n' 'Local build: use the releases page to locate mirrored Debian sources.' >> /usr/share/doc/pineforge/SOURCES.txt; \
+    else \
+      sed "s|@RELEASE_VERSION@|${SOURCE_RELEASE_TAG}|g" /tmp/pineforge-SOURCES.txt.in > /usr/share/doc/pineforge/SOURCES.txt; \
+    fi; \
+    rm /tmp/pineforge-SOURCES.txt.in
+# --- sources notice (end)
 USER 10001
 
 ENTRYPOINT ["/opt/pineforge/entrypoint-dispatch.sh"]
 
 # The last stage is the default build: the original runtime, with no HPO layers.
-FROM release AS default
+FROM release-notice AS default

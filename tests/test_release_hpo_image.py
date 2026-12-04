@@ -805,11 +805,12 @@ RUN --mount=type=secret,id=github_token set -eu; \
     def test_last_stage_is_a_no_op_release_alias_with_the_original_entrypoint(self):
         last = self.stages[-1]
         self.assertEqual(last.name, "default")
-        self.assertEqual(last.base, "release")
-        self.assertEqual(last.instructions, (("FROM", "release AS default"),))
+        self.assertEqual(last.base, "release-notice")
+        self.assertEqual(last.instructions, (("FROM", "release-notice AS default"),))
         self.assertNotIn("ARG HPO_", last.text)
         self.assertNotIn("entrypoint-dispatch.sh", last.text)
         original = 'ENTRYPOINT ["/opt/pineforge/bin/entrypoint.sh"]'
+        self.assertEqual(self.named["release-notice"].base, "release")
         self.assertIn(original, self.named["release"].text)
         self.assertEqual(_inherited_instruction(self.stages, last.name, "ENTRYPOINT"),
                          original[len("ENTRYPOINT "):])
@@ -817,7 +818,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
 
     def test_default_reachability_has_no_declared_or_required_hpo_argument(self):
         reached = _reachable_stages(self.stages)
-        self.assertEqual(reached, {"default", "release", "engine", "codegen"})
+        self.assertEqual(reached, {"default", "release-notice", "release", "engine", "codegen"})
         self.assertEqual(_hpo_arguments(self.stages, reached), set())
         self.assertEqual(_hpo_arguments(self.stages, reached, required=True), set())
 
@@ -925,7 +926,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
     ORIGINAL_RUNTIME_STAGE_SHA256 = "a632a13892deaeb350733b8ca8917b9889db69d0894a611498c3ab6da8c333a2"
 
     def test_release_stage_matches_original_runtime_after_notice_and_harness_changes(self):
-        text = _without_guard_policy(_without_sources_notice(_without_stage_alias(self.named["release"])))
+        text = _without_guard_policy(_without_stage_alias(self.named["release"]))
         text = _without_parity_carrier(text)
         text = _restore_bookworm_runtime_base(text)
         text = _restore_original_doc_cleanup(text)
@@ -952,7 +953,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                     _restore_bookworm_runtime_base(changed)
 
     def test_original_harness_normalization_requires_all_added_modules(self):
-        text = _without_sources_notice(_without_stage_alias(self.named["release"]))
+        text = _without_stage_alias(self.named["release"])
         for name, copy_line in (
                 ("pf_bars.py", "COPY docker/pf_bars.py                  /opt/pineforge/bin/pf_bars.py\n"),
                 ("pf_sink.py", "COPY docker/pf_sink.py                  /opt/pineforge/bin/pf_sink.py\n"),
@@ -975,7 +976,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                         _restore_original_harness_manifest(altered)
 
     def test_original_doc_cleanup_normalization_requires_one_exact_line(self):
-        text = _without_sources_notice(_without_stage_alias(self.named["release"]))
+        text = _without_stage_alias(self.named["release"])
         line = "    && rm -rf /var/lib/apt/lists/* /usr/share/man /usr/share/locale /usr/share/info\n"
         self.assertEqual(text.count(line), 1)
         restored = _restore_original_doc_cleanup(text)
@@ -992,9 +993,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
 
     def test_notice_and_harness_changes_cannot_hide_other_instructions(self):
         text = _without_stage_alias(self.named["release"])
-        stripped = _without_sources_notice(text)
-        self.assertNotEqual(text, stripped)
-        stripped = _without_guard_policy(stripped)
+        stripped = _without_guard_policy(text)
         stripped = _without_parity_carrier(stripped)
         stripped = _restore_bookworm_runtime_base(stripped)
         stripped = _restore_original_doc_cleanup(stripped)
@@ -1004,13 +1003,18 @@ RUN --mount=type=secret,id=github_token set -eu; \
                             self.ORIGINAL_RUNTIME_STAGE_SHA256)
         self.assertEqual(hashlib.sha256(stripped.encode("utf-8")).hexdigest(),
                          self.ORIGINAL_RUNTIME_STAGE_SHA256)
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             stage = self.named[name].text
-            _without_sources_notice(stage)  # also rejects missing/duplicate markers
+            outside = _without_sources_notice(stage)
+            self.assertNotEqual(stage, outside)
+            if name == "release-notice":
+                self.assertEqual(_dockerfile_instructions(outside),
+                                 (("FROM", "release AS release-notice"),
+                                  ("USER", "root"), ("USER", "10001")))
             block = stage.split("# --- sources notice (begin)\n", 1)[1].split(
                 "# --- sources notice (end)\n", 1)[0]
             instructions = _dockerfile_instructions(block)
-            self.assertEqual([keyword for keyword, _ in instructions], ["RUN", "COPY", "LABEL", "RUN"])
+            self.assertEqual([keyword for keyword, _ in instructions], ["RUN", "COPY", "ARG", "LABEL", "RUN"])
             self.assertEqual(
                 " ".join(instructions[0][1].split()),
                 "set -eu; if [ -d /usr/share/doc ]; then "
@@ -1020,7 +1024,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                 name + ": doc cleanup must remove non-copyright files, then only broken links, then empty directories",
             )
             self.assertEqual(instructions[1][1], "docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in")
-            labels = shlex.split(instructions[2][1])
+            labels = shlex.split(instructions[3][1])
             self.assertEqual({label.split("=", 1)[0] for label in labels},
                              {"io.pineforge.sources.notice", "io.pineforge.sources.url"})
             self.assertNotIn("/opt/pineforge/bin", block)
@@ -1031,7 +1035,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
         self.assertNotEqual(altered, text)
         normalized = _restore_original_harness_manifest(_without_tzdata_package(
             _restore_original_doc_cleanup(_restore_bookworm_runtime_base(
-                _without_parity_carrier(_without_guard_policy(_without_sources_notice(altered)))))))
+                _without_parity_carrier(_without_guard_policy(altered))))))
         self.assertNotEqual(hashlib.sha256(normalized.encode("utf-8")).hexdigest(),
                             self.ORIGINAL_RUNTIME_STAGE_SHA256)
         # Extra commands or instructions inside the carrier must be refused,
