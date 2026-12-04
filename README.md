@@ -283,7 +283,9 @@ The `io.pineforge.sources.notice` and `io.pineforge.sources.url` image labels
 identify the notice and release page. A local build with `RELEASE_VERSION=unknown`
 uses the general releases page in its notice and adds a local-build line.
 
-Licence terms for the repository and for each bundled component are in [License](#license).
+Licence terms for the repository are in [License](#license); the HPO image's bundled
+components and their licence files are listed in
+[HPO command and bundled licences](#hpo-command-and-bundled-licences).
 
 A release's source assets are never deleted while its image remains on ghcr.
 

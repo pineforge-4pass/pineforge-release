@@ -941,9 +941,13 @@ class SourceRetentionTest(unittest.TestCase):
         self.assertIn("## Debian source packages\n", readme)
         self.assertIn("A release's source assets are never deleted while its image remains on ghcr.", readme)
         self.assertIn(NOTICE_PATH, readme)
-        self.assertIn("Licence terms for the repository and for each bundled component are in "
-                      "[License](#license).", readme)
+        self.assertIn(
+            "Licence terms for the repository are in [License](#license); the HPO image's bundled "
+            "components and their licence files are listed in "
+            "[HPO command and bundled licences](#hpo-command-and-bundled-licences).",
+            " ".join(readme.split()))
         self.assertIn("\n## License\n", readme)
+        self.assertIn("\n## HPO command and bundled licences\n", readme)
 
     def test_readme_documents_bootstrapping_new_source_sets_and_kept_copyright_files(self):
         readme = " ".join((REPO / "README.md").read_text(encoding="utf-8").split())
