@@ -529,6 +529,15 @@ jobs:
           docker run --rm --platform linux/arm64 --entrypoint dpkg-query pineforge-source-inspect:arm64 \
             -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' > "$RUNNER_TEMP/debian-arm64.tsv"
 
+      - name: Keep the Debian package inventories
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: debian-inventories-${{ github.run_id }}-${{ github.run_attempt }}
+          path: |
+            ${{ runner.temp }}/debian-amd64.tsv
+            ${{ runner.temp }}/debian-arm64.tsv
+          if-no-files-found: error
+
       - name: Locate Debian source bundle
         id: source_set
         run: |
