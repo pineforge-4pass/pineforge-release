@@ -601,7 +601,7 @@ def _trixie_packaging_problems(dockerfile: str, args_text: str) -> list[str]:
     named = {stage.name: stage for stage in stages}
     problems = []
     external = {stage.name: stage.base for stage in stages if stage.base not in named}
-    if external != dict.fromkeys(("codegen", "engine", "release-base", "hpo-toolchain"),
+    if external != dict.fromkeys(("codegen", "engine", "release", "hpo-toolchain"),
                                  "debian:trixie-slim"):
         problems.append("all four Debian bases must be exactly debian:trixie-slim")
     if _read_toolchain_arguments(args_text) != TRIXIE_TOOLCHAIN_PINS:
@@ -636,10 +636,6 @@ class DockerfileTargetTest(unittest.TestCase):
         cls.dockerfile = (REPO / "docker" / "Dockerfile").read_bytes().decode("utf-8")
         cls.stages = _dockerfile_stages(cls.dockerfile)
         cls.named = {stage.name: stage for stage in cls.stages}
-
-    def release_base(self):
-        self.assertIn("release-base", self.named)
-        return self.named["release-base"]
 
     # Exact approved acquisition prefixes, including the ARGs, COPYs, build-only
     # packages and the next checksum boundary. Nothing is stripped from the
@@ -809,27 +805,27 @@ RUN --mount=type=secret,id=github_token set -eu; \
     def test_last_stage_is_a_no_op_release_alias_with_the_original_entrypoint(self):
         last = self.stages[-1]
         self.assertEqual(last.name, "default")
-        self.assertEqual(last.base, "release")
-        self.assertEqual(last.instructions, (("FROM", "release AS default"),))
+        self.assertEqual(last.base, "release-notice")
+        self.assertEqual(last.instructions, (("FROM", "release-notice AS default"),))
         self.assertNotIn("ARG HPO_", last.text)
         self.assertNotIn("entrypoint-dispatch.sh", last.text)
         original = 'ENTRYPOINT ["/opt/pineforge/bin/entrypoint.sh"]'
-        self.assertEqual(self.named["release"].base, "release-base")
-        self.assertIn(original, self.release_base().text)
+        self.assertEqual(self.named["release-notice"].base, "release")
+        self.assertIn(original, self.named["release"].text)
         self.assertEqual(_inherited_instruction(self.stages, last.name, "ENTRYPOINT"),
                          original[len("ENTRYPOINT "):])
         self.assertEqual(_inherited_instruction(self.stages, last.name, "USER"), "10001")
 
     def test_default_reachability_has_no_declared_or_required_hpo_argument(self):
         reached = _reachable_stages(self.stages)
-        self.assertEqual(reached, {"default", "release", "release-base", "engine", "codegen"})
+        self.assertEqual(reached, {"default", "release-notice", "release", "engine", "codegen"})
         self.assertEqual(_hpo_arguments(self.stages, reached), set())
         self.assertEqual(_hpo_arguments(self.stages, reached, required=True), set())
 
     def test_hpo_reaches_its_build_stages_and_requires_all_nine_arguments(self):
         reached = _reachable_stages(self.stages, "hpo")
         self.assertEqual(reached, {"hpo", "hpo-wheel", "hpo-toolchain", "hpo-native",
-                                   "release-base", "engine", "codegen"})
+                                   "release", "engine", "codegen"})
         required = {"HPO_VERSION", "HPO_GCC_DEFAULTS_VERSION", "HPO_GCC_VERSION",
                     "HPO_BINUTILS_VERSION", "HPO_EIGEN_VERSION", "HPO_CMAKE_VERSION",
                     "HPO_MAKE_VERSION", "HPO_WHEEL_SHA256", "HPO_SDIST_SHA256"}
@@ -930,7 +926,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
     ORIGINAL_RUNTIME_STAGE_SHA256 = "a632a13892deaeb350733b8ca8917b9889db69d0894a611498c3ab6da8c333a2"
 
     def test_release_stage_matches_original_runtime_after_notice_and_harness_changes(self):
-        text = _without_guard_policy(_without_stage_alias(self.release_base()))
+        text = _without_guard_policy(_without_stage_alias(self.named["release"]))
         text = _without_parity_carrier(text)
         text = _restore_bookworm_runtime_base(text)
         text = _restore_original_doc_cleanup(text)
@@ -938,11 +934,12 @@ RUN --mount=type=secret,id=github_token set -eu; \
         text = _restore_original_harness_manifest(text)
         self.assertEqual(hashlib.sha256(text.encode("utf-8")).hexdigest(),
                          self.ORIGINAL_RUNTIME_STAGE_SHA256,
-                         "the shared stage without the notice must match the original runtime "
-                         "after normalizing the approved packaging, harness, guard and parity changes")
+                         "after restoring the one /usr/share/doc token and removing the marked "
+                         "notice, exact trixie FROM line and approved harness and parity changes, release must remain "
+                         "byte for byte the original runtime stage")
 
     def test_runtime_base_normalization_refuses_other_from_changes(self):
-        text = _without_stage_alias(self.release_base())
+        text = _without_stage_alias(self.named["release"])
         restored = _restore_bookworm_runtime_base(text)
         self.assertEqual(restored, text.replace("FROM debian:trixie-slim\n",
                                                "FROM debian:bookworm-slim\n", 1))
@@ -956,7 +953,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                     _restore_bookworm_runtime_base(changed)
 
     def test_original_harness_normalization_requires_all_added_modules(self):
-        text = _without_stage_alias(self.release_base())
+        text = _without_stage_alias(self.named["release"])
         for name, copy_line in (
                 ("pf_bars.py", "COPY docker/pf_bars.py                  /opt/pineforge/bin/pf_bars.py\n"),
                 ("pf_sink.py", "COPY docker/pf_sink.py                  /opt/pineforge/bin/pf_sink.py\n"),
@@ -979,7 +976,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                         _restore_original_harness_manifest(altered)
 
     def test_original_doc_cleanup_normalization_requires_one_exact_line(self):
-        text = _without_stage_alias(self.release_base())
+        text = _without_stage_alias(self.named["release"])
         line = "    && rm -rf /var/lib/apt/lists/* /usr/share/man /usr/share/locale /usr/share/info\n"
         self.assertEqual(text.count(line), 1)
         restored = _restore_original_doc_cleanup(text)
@@ -995,7 +992,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                     _restore_original_doc_cleanup(altered)
 
     def test_notice_and_harness_changes_cannot_hide_other_instructions(self):
-        text = _without_stage_alias(self.release_base())
+        text = _without_stage_alias(self.named["release"])
         stripped = _without_guard_policy(text)
         stripped = _without_parity_carrier(stripped)
         stripped = _restore_bookworm_runtime_base(stripped)
@@ -1006,13 +1003,13 @@ RUN --mount=type=secret,id=github_token set -eu; \
                             self.ORIGINAL_RUNTIME_STAGE_SHA256)
         self.assertEqual(hashlib.sha256(stripped.encode("utf-8")).hexdigest(),
                          self.ORIGINAL_RUNTIME_STAGE_SHA256)
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             stage = self.named[name].text
             outside = _without_sources_notice(stage)
             self.assertNotEqual(stage, outside)
-            if name == "release":
+            if name == "release-notice":
                 self.assertEqual(_dockerfile_instructions(outside),
-                                 (("FROM", "release-base AS release"),
+                                 (("FROM", "release AS release-notice"),
                                   ("USER", "root"), ("USER", "10001")))
             block = stage.split("# --- sources notice (begin)\n", 1)[1].split(
                 "# --- sources notice (end)\n", 1)[0]
@@ -1071,7 +1068,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                     _without_parity_carrier(altered)
 
     def test_parity_carrier_arguments_refuse_invalid_or_ignored_bindings(self):
-        block = _run_block(self.release_base().text, "sha256sum -c --strict PARITY-SHA256SUMS")
+        block = _run_block(self.named["release"].text, "sha256sum -c --strict PARITY-SHA256SUMS")
         script = block[len("RUN "):].replace("\\\n", "")
         self.assertNotIn("\n", script, "exercise the complete logical parity RUN")
         bash = shutil.which("bash")
@@ -1110,7 +1107,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
 
     def test_hpo_inherits_release_and_retains_its_runtime_contract(self):
         hpo = self.named["hpo"]
-        self.assertEqual(hpo.base, "release-base")
+        self.assertEqual(hpo.base, "release")
         self.assertEqual([body for keyword, body in hpo.instructions if keyword == "USER"],
                          ["root", "10001"])
         self.assertEqual(_inherited_instruction(self.stages, "hpo", "ENTRYPOINT"),
@@ -1381,19 +1378,19 @@ class DockerfileHarnessTest(unittest.TestCase):
     def test_harness_copy_list_and_full_build_check_are_unchanged(self):
         dockerfile = (REPO / "docker" / "Dockerfile").read_text(encoding="utf-8")
         stages = _dockerfile_stages(dockerfile)
-        self.assertIn("release-base", _reachable_stages(stages, "hpo"))
-        self.assertIn("release-base", _reachable_stages(stages))
-        shared = next(stage for stage in stages if stage.name == "release-base")
+        release = next(stage for stage in stages if stage.name == "release")
+        self.assertIn(release.name, _reachable_stages(stages, "hpo"))
+        self.assertIn(release.name, _reachable_stages(stages))
         copies = re.findall(r"^COPY docker/(\S+)\s+/opt/pineforge/bin/(\S+)\s*$",
                             dockerfile, re.M)
         self.assertEqual(sorted(copies),
                          sorted((name, name) for name in self.HARNESS + ("HARNESS-SHA256SUMS",)))
-        self.assertEqual(_run_block(shared.text, "sha256sum -c --strict HARNESS-SHA256SUMS"),
+        self.assertEqual(_run_block(release.text, "sha256sum -c --strict HARNESS-SHA256SUMS"),
                          self.CHECK)
         sums = (REPO / "docker" / "HARNESS-SHA256SUMS").read_text(encoding="utf-8")
         self.assertEqual([line.split("  ", 1)[1] for line in sums.splitlines()], list(self.HARNESS))
         self.assertIn('ENTRYPOINT ["/opt/pineforge/entrypoint-dispatch.sh"]', dockerfile)
-        self.assertIn("PF_ABI_VERSION", _run_block(shared.text, 'echo "harness ABI'))
+        self.assertIn("PF_ABI_VERSION", _run_block(release.text, 'echo "harness ABI'))
 
 
 class LicenceChecksumTest(unittest.TestCase):

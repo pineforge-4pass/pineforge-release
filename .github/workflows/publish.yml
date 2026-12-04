@@ -431,6 +431,7 @@ jobs:
             PARITY_DESCRIPTOR_SHA256=${{ steps.binding.outputs.parity_descriptor_sha256 }}
             ${{ steps.binding.outputs.parity_carrier }}
             RELEASE_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}
             RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}
           cache-from: type=gha,scope=release-amd64
           cache-to: type=gha,scope=release-amd64,mode=max
@@ -455,6 +456,7 @@ jobs:
             PARITY_DESCRIPTOR_SHA256=${{ steps.binding.outputs.parity_descriptor_sha256 }}
             ${{ steps.binding.outputs.parity_carrier }}
             RELEASE_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}
             RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}
           cache-from: type=gha,scope=release-arm64
           cache-to: type=gha,scope=release-arm64,mode=max
@@ -484,6 +486,7 @@ jobs:
             ${{ steps.binding.outputs.hpo_sdist_arg }}
             ${{ steps.toolchain.outputs.args }}
             RELEASE_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}
             RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}
           cache-from: type=gha,scope=hpo-amd64
           cache-to: type=gha,scope=hpo-amd64,mode=max
@@ -513,6 +516,7 @@ jobs:
             ${{ steps.binding.outputs.hpo_sdist_arg }}
             ${{ steps.toolchain.outputs.args }}
             RELEASE_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}
             RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}
           cache-from: type=gha,scope=hpo-arm64
           cache-to: type=gha,scope=hpo-arm64,mode=max

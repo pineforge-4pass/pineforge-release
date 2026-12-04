@@ -567,7 +567,7 @@ class SourceNoticeTest(unittest.TestCase):
 
     def runtime_install_and_notice_instructions(self, name):
         stage = self.stages[name]
-        if name == "release" and stage.base in self.stages:
+        if name == "release-notice":
             return self.stages[stage.base].instructions + stage.instructions
         return stage.instructions
 
@@ -582,7 +582,7 @@ class SourceNoticeTest(unittest.TestCase):
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
 
     def test_each_final_runtime_keeps_copyright_after_apt_and_before_its_notice(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             with self.subTest(stage=name):
                 stage = self.stages[name]
                 notice_index, run = self.notice_run(name)
@@ -630,7 +630,7 @@ class SourceNoticeTest(unittest.TestCase):
                 self.assertIn("docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in", copies)
 
     def test_real_cleanup_removes_dangling_links_and_preserves_working_symlinks(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             with self.subTest(stage=name), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
                 docs = root / "usr share doc"
@@ -687,7 +687,7 @@ class SourceNoticeTest(unittest.TestCase):
                     self.assertFalse((docs / relative).exists(), "empty doc directories must be removed")
 
     def test_real_cleanup_succeeds_with_absent_or_empty_doc_paths(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             for present in (False, True):
                 with self.subTest(stage=name, doc_path_present=present), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
@@ -728,7 +728,7 @@ class SourceNoticeTest(unittest.TestCase):
             self.assertNotIn("Local build:", rendered)
 
     def test_real_notice_run_writes_tagged_prerelease_and_local_urls(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             _, run = self.notice_run(name)
             for version, expected_url in (("v1.6.0", RELEASES_URL + "/tag/v1.6.0"),
                                           ("v1.6.0-rc.1", RELEASES_URL + "/tag/v1.6.0-rc.1"),
@@ -738,28 +738,28 @@ class SourceNoticeTest(unittest.TestCase):
                                                 source_tag=None if version == "unknown" else version)
 
     def test_real_notice_run_uses_the_source_set_release_tag(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             with self.subTest(stage=name):
                 _, run = self.notice_run(name)
                 self.assert_notice_rendered(run, "v1.6.0", RELEASES_URL + "/tag/v1.5.0",
                                             source_tag="v1.5.0")
 
     def test_hpo_notice_render_matches_release_notice_render(self):
-        _, release = self.notice_run("release")
+        _, release = self.notice_run("release-notice")
         _, hpo = self.notice_run("hpo")
         source_tag = "v1.5.0"
         self.assertEqual(self.render_notice(hpo, "v1.7.0", source_tag),
                          self.render_notice(release, "v1.6.0", source_tag))
 
     def test_real_notice_run_uses_local_notice_without_source_set_release_tag(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             _, run = self.notice_run(name)
             for source_tag in (None, ""):
                 with self.subTest(stage=name, source_tag=source_tag):
                     self.assert_notice_rendered(run, "v1.6.0", RELEASES_URL, source_tag=source_tag)
 
     def test_source_release_tag_arg_follows_each_stage_package_install(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             with self.subTest(stage=name):
                 instructions = self.runtime_install_and_notice_instructions(name)
                 source_args = [(index, body) for index, (keyword, body)
@@ -777,7 +777,7 @@ class SourceNoticeTest(unittest.TestCase):
                 self.assertEqual(source_args[0][0], copy_index + 1)
 
     def test_runtime_stages_have_no_run_after_their_notice_layer(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             with self.subTest(stage=name):
                 notice_index, _ = self.notice_run(name)
                 later_runs = [index for index, (keyword, _)
@@ -786,7 +786,7 @@ class SourceNoticeTest(unittest.TestCase):
                 self.assertEqual(later_runs, [])
 
     def test_a_typo_in_either_real_notice_redirect_is_detected(self):
-        for name in ("release", "hpo"):
+        for name in ("release-notice", "hpo"):
             _, run = self.notice_run(name)
             redirects = list(re.finditer(r"sed [^;]+ > (" + re.escape(NOTICE_PATH) + r")(?=;)", run))
             self.assertEqual(len(redirects), 2, "test must find both real sed output redirects")
@@ -802,8 +802,7 @@ class SourceNoticeTest(unittest.TestCase):
 
     def test_every_stage_that_expands_release_version_declares_the_argument(self):
         # A build ARG is local to its stage: each runtime stage renders its own notice after its installs, so the notice never changes an install layer's parent.
-        self.assertIn("release-base", self.stages)
-        for name in ("release-base", "hpo"):
+        for name in ("release", "hpo"):
             with self.subTest(stage=name):
                 declared = [body for keyword, body in self.stages[name].instructions
                             if keyword == "ARG" and body.split("=", 1)[0] == "RELEASE_VERSION"]
@@ -818,7 +817,7 @@ class SourceNoticeTest(unittest.TestCase):
                                 name + " expands ${RELEASE_VERSION} without declaring the ARG")
 
     def test_default_remains_a_no_op_release_alias(self):
-        self.assertEqual(self.stages["default"].instructions, (("FROM", "release AS default"),))
+        self.assertEqual(self.stages["default"].instructions, (("FROM", "release-notice AS default"),))
 
 
 class SourceNoticeWorkflowTest(unittest.TestCase):
@@ -843,13 +842,16 @@ class SourceNoticeWorkflowTest(unittest.TestCase):
         lines = [line.strip() for line in block[1].splitlines()]
         return [line for line in lines if line.partition("=")[0] == argument]
 
-    def test_publish_builds_pass_source_tag_only_to_push(self):
+    def test_publish_inspections_carry_the_push_source_tag_line_before_its_lookup(self):
+        order = list(self.steps)
+        lookup = order.index("Locate Debian source bundle")
         for inspect, push in self.BUILD_PAIRS:
             with self.subTest(inspect=inspect, push=push):
-                self.assertEqual(self.build_arg_lines(inspect, "SOURCE_RELEASE_TAG"), [])
-                self.assertEqual(
-                    self.build_arg_lines(push, "SOURCE_RELEASE_TAG"),
-                    ["SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}"])
+                tags = self.build_arg_lines(push, "SOURCE_RELEASE_TAG")
+                self.assertEqual(tags, ["SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}"])
+                self.assertEqual(self.build_arg_lines(inspect, "SOURCE_RELEASE_TAG"), tags)
+                self.assertLess(order.index(inspect), lookup)
+                self.assertLess(lookup, order.index(push))
 
     def test_publish_builds_keep_release_version_identical_between_inspection_and_push(self):
         for inspect, push in self.BUILD_PAIRS:

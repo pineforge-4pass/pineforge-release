@@ -78,8 +78,8 @@ RUN --mount=type=secret,id=github_token set -eux; \
     cp -r "/tmp/${base}/lib"     /opt/pineforge/lib; \
     cp -r "/tmp/${base}/include" /opt/pineforge/include
 
-# --- Stage 3: final base = toolchain + engine lib + codegen + harness ---------
-FROM debian:trixie-slim AS release-base
+# --- Stage 3: final = toolchain + engine lib + codegen + harness --------------
+FROM debian:trixie-slim AS release
 ARG ENGINE_VERSION
 ARG CODEGEN_VERSION
 ARG GUARD_POLICY_SETS_SHA256
@@ -240,7 +240,8 @@ USER 10001
 ENTRYPOINT ["/opt/pineforge/bin/entrypoint.sh"]
 
 # --- release runtime: render the source notice after the shared base ----------
-FROM release-base AS release
+# release carries no source notice: build default or hpo.
+FROM release AS release-notice
 USER root
 # --- sources notice (begin)
 # Keep copyright files and symlinks (including package doc directory aliases).
@@ -372,7 +373,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
     cp /tmp/hpo-source/third_party/core_math/UPSTREAM_LICENSE /opt/hpo-native-licenses/core_math.txt
 
 # --- FULL runtime: HPO layers + unchanged engine harness ---------------------
-FROM release-base AS hpo
+FROM release AS hpo
 USER root
 ARG RELEASE_VERSION=unknown
 ARG HPO_VERSION
@@ -388,7 +389,7 @@ LABEL org.opencontainers.image.description="Full PineScript v6 -> deterministic 
       io.pineforge.hpo.version="${HPO_VERSION}"
 
 # Pin the runtime compiler and Eigen to the same packages as hpo-toolchain.
-# Engine dev files, codegen, Python and the checked harness come from release-base;
+# Engine dev files, codegen, Python and the checked harness come from release;
 # CMake, make, pip and the native build tree stay in the build stages.
 RUN apt-get update && apt-get install -y --no-install-recommends \
       "gcc=${HPO_GCC_DEFAULTS_VERSION}" "g++=${HPO_GCC_DEFAULTS_VERSION}" "cpp=${HPO_GCC_DEFAULTS_VERSION}" \
@@ -457,4 +458,4 @@ USER 10001
 ENTRYPOINT ["/opt/pineforge/entrypoint-dispatch.sh"]
 
 # The last stage is the default build: the original runtime, with no HPO layers.
-FROM release AS default
+FROM release-notice AS default
