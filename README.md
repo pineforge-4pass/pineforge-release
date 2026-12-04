@@ -208,6 +208,49 @@ python3 -m unittest discover -s tests -p 'test_release_*.py'   # the release rul
 python3 tools/release-dry-run/dry_run.py --ready               # see its README for dependencies
 ```
 
+### Before any release tag: candidate source-set gate
+
+Run this before tagging an HPO release or this repository. It is a hard gate:
+if any step fails, nothing is tagged until the cause is fixed. `publish.yml`
+runs the same `locate` and `check` after the tag; this gate finds a missing
+source set while no tag exists yet.
+
+1. Build the candidate image for both architectures as `publish.yml` builds
+   it: `docker/Dockerfile`, the same build arguments and pins (the HPO
+   toolchain arguments come from
+   `python3 scripts/release_sources.py toolchain-args docker/hpo-toolchain.args`),
+   `linux/amd64` natively and `linux/arm64` under QEMU (the "Inspect release"
+   and "Inspect hpo" steps).
+2. Read each image's Debian package inventory, as the "Read Debian package
+   inventories" step does:
+
+   ```
+   docker run --rm --platform linux/<arch> --entrypoint dpkg-query <image> \
+     -W -f='${binary:Package}\t${Version}\t${source:Package}\t${source:Version}\n' > debian-<arch>.tsv
+   ```
+
+3. Locate the registered source set:
+
+   ```
+   python3 scripts/release_sources.py locate --registry docker/SOURCE-SETS.tsv \
+     --amd64 debian-amd64.tsv --arm64 debian-arm64.tsv
+   ```
+
+   It fails when the amd64 and arm64 source pairs differ, when their set is
+   not in `docker/SOURCE-SETS.tsv`, or when the registered pair count differs.
+   Mirror the new Debian sources and register the set before tagging.
+4. Check the mirror against the source set's release assets and its
+   `SOURCES.list` asset, as the "Read Debian source release assets" and
+   "Check Debian source mirror" steps do:
+
+   ```
+   python3 scripts/release_sources.py check --registry docker/SOURCE-SETS.tsv \
+     --amd64 debian-amd64.tsv --arm64 debian-arm64.tsv \
+     --release-assets source-assets.json --sources-list <list asset>
+   ```
+
+Tag only when steps 3 and 4 pass.
+
 ## Pairing and prereleases
 
 - **0.x** — an upstream event moves its own component's pin; the other stays at
