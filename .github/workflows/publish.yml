@@ -532,6 +532,13 @@ jobs:
           python3 scripts/release_sources.py locate --registry docker/SOURCE-SETS.tsv \
             --amd64 "$RUNNER_TEMP/debian-amd64.tsv" --arm64 "$RUNNER_TEMP/debian-arm64.tsv" | tee -a "$GITHUB_OUTPUT"
 
+      - name: Require source set release tag
+        env:
+          SOURCE_RELEASE_TAG: ${{ steps.source_set.outputs.release-tag }}
+        run: |
+          set -euo pipefail
+          test -n "$SOURCE_RELEASE_TAG" || { echo "::error::source-set release tag is required"; exit 1; }
+
       - name: Read Debian source release assets
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
@@ -573,6 +580,7 @@ jobs:
             PARITY_DESCRIPTOR_SHA256=${{ steps.binding.outputs.parity_descriptor_sha256 }}
             ${{ steps.binding.outputs.parity_carrier }}
             RELEASE_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}
             RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}
           cache-from: |
             type=gha,scope=release-amd64
@@ -606,6 +614,7 @@ jobs:
             ${{ steps.binding.outputs.hpo_sdist_arg }}
             ${{ steps.toolchain.outputs.args }}
             RELEASE_VERSION=${{ env.RELEASE_TAG }}
+            SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}
             RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}
           cache-from: |
             type=gha,scope=hpo-amd64
