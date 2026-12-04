@@ -334,8 +334,8 @@ terms, so that licence does not cover the whole image:
 - **`pineforge-codegen`** (the transpiler): source-available. From codegen
   1.3.0 (images from 1.3.0 on) it is under the PineForge Source License 1.2;
   earlier releases keep the licence they shipped with: codegen 1.2.0 (the
-  1.2.0 image) the PineForge Source License 1.1, and codegen 1.0.1 to 1.1.0
-  (images 1.0.1 to 1.1.0) the PolyForm Noncommercial License 1.0.0 with a
+  1.2.0 image) the PineForge Source License 1.1, and codegen 1.0.0 to 1.1.0
+  (images 1.0.0 to 1.1.0) the PolyForm Noncommercial License 1.0.0 with a
   Personal Trading exception. Personal trading is free; investment management
   (from 1.2 of the licence this includes trading a funded-trader challenge,
   evaluation or simulated account), use by or for a company or fund,
@@ -356,7 +356,7 @@ carry
 `Apache-2.0 AND LicenseRef-PolyForm-Noncommercial-1.0.0-Personal-Trading`
 (the transpiler's earlier LICENSE, the PolyForm Noncommercial License 1.0.0 as
 modified by its Personal Trading and Commercial Use sections), and the 1.0.0
-image carries `Apache-2.0`.
+image carries `Apache-2.0`; the label does not name the codegen licence that 1.0.0 also carries.
 
 ## Harness / engine ABI
 
@@ -495,7 +495,7 @@ URL. With neither supplied it skips with an explicit fixture message; with
 only one supplied it fails. `PINEFORGE_CODEGEN_WHEEL` can supply the real 1.5.0
 wheel for an offline run; otherwise the test fetches it from PyPI and verifies
 PyPI's digest. The same build helper must reject 0.13.2 because its real
-`pineforge-codegen<1.4` bound excludes 1.5.0, then resolve 0.15.0 without
+`pineforge-codegen<1.4,>=1.1.0` bound excludes 1.5.0, then resolve 0.15.0 without
 changing codegen. The tests also compute each target's stage dependencies,
 compare `release` with the historical runtime digest, allowing the exact trixie
 base change, and check dispatcher
