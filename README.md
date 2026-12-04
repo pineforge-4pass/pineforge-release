@@ -55,7 +55,7 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 | `-e PINEFORGE_INPUT_TF`, `PINEFORGE_SCRIPT_TF` | Chart and strategy timeframe (`1`, `5`, `15`, `60`, `D`, ...). Unset input timeframe = detected from the bar timestamps; the script timeframe must be coarser than or equal to it. |
 | `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier switch (`true`/`false`, default `false`), sub-bar sample count (≥ 2, default 4) and distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). |
 | `-e PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED`, `PINEFORGE_SYMINFO`, `PINEFORGE_BENCH` (+ `_WARMUP`, `_REPEATS`) | Optional run knobs; the comments in `docker/entrypoint.sh` say what each does. |
-| `-e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json` | Other symbols' bars for `request.security` on another symbol, from 1.1.0; see [Other symbols' bars](#other-symbols-bars-pineforge_symbol_feeds). |
+| `-e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json` | Other symbols' bars for `request.security` on another symbol; see [Other symbols' bars](#other-symbols-bars-pineforge_symbol_feeds). |
 
 | Exit code | Meaning |
 |-----------|---------|
@@ -80,9 +80,8 @@ or an `input.symbol`) reads that symbol's own bars, never the chart's. Without
 them, or when the index lacks the requested symbol string or timeframe, the run
 stops where the request's value is read: exit `4`, with
 `{"engine":"pineforge","error":"request.security(...) at line N: no data is pinned for this request, and its value was read","code":"<code>","args":{...}}`
-on stdout. From 1.1.0 the image installs those bars from the JSON index that
-`PINEFORGE_SYMBOL_FEEDS` names (the harness's `--symbol-feeds`); the published
-images up to 1.0.1 ignore the variable.
+on stdout. The image installs those bars from the JSON index that
+`PINEFORGE_SYMBOL_FEEDS` names (the harness's `--symbol-feeds`).
 
 ```json
 {"symbols": {
@@ -103,8 +102,7 @@ docker run --rm \
 
 - A key is the exact string the script passes at run time, exchange prefix and
   suffix included: `BINANCE:ETHUSDT`, `ETHUSDT` and `BINANCE:ETHUSDT.P` are three
-  symbols. For an `input.symbol` it is the input's value (its default, or the
-  `PINEFORGE_INPUTS` override).
+  symbols.
 - `feeds` holds one feed per timeframe the script requests, a `.bin` file or a CSV in the format of
   `/in/ohlcv.csv`, with paths relative to the index. Timeframes use the engine's
   spelling: whole minutes as a bare integer (`"240"`, not `"4h"`), else
@@ -112,8 +110,7 @@ docker run --rm \
   aggregated: a `240` feed does not serve a `D` request, and a `1` feed serves
   only a `1` request.
 - `syminfo` is the symbol's catalog object: its `type`, `timezone`, `session`,
-  `currency` and `mintick` are what `syminfo.*` reads inside the request, where
-  `syminfo.tickerid` is the key itself.
+  `currency` and `mintick` are what `syminfo.*` reads inside the request.
 - The chart must be its own input (`PINEFORGE_SCRIPT_TF` unset or equal to the
   input timeframe). Symbol and feed counts are unlimited by default; `PINEFORGE_MAX_SYMBOL_FEEDS` limits both counts (0 = unlimited), and `PINEFORGE_TV_COMPAT` supplies a default limit of 256 when no explicit limit is set.
 - An index or feed the harness cannot install fails the run before it starts:
@@ -180,8 +177,7 @@ is the release tag, with its `v`: `v1.0.0`).
   explicitly upgraded receivers are enabled. Private targets are configured in the
   protected `release-automation` environment, not published in the workflow or
   this diagram; each consumer gets an App token scoped to its configured target.
-  A prerelease reaches the application by hand-off, with no repository dispatch
-  and no App token. Stable consumers without verified completion stay pending.
+  A prerelease is skipped by policy for the application. Stable consumers without verified completion stay pending.
 - `release-reconcile.yml` validates and repairs missed stable producer events;
   `release-receipts.yml` validates consumer evidence and repairs dropped callbacks.
 
@@ -214,10 +210,6 @@ python3 tools/release-dry-run/dry_run.py --ready               # see its README 
 
 ## Pairing and prereleases
 
-> **Status.** The 1.0 line started on 2026-09-30: prerelease `v1.0.0-rc.1`,
-> then `v1.0.0` (engine 1.0.0 + codegen 1.0.0). The 0.x line ended at
-> `v0.1.25`. Read the Releases page for the newest pair.
-
 - **0.x** — an upstream event moves its own component's pin; the other stays at
   the last release, and `VERSION` gets a patch bump. The 0.x line is stable-only.
 - **From 1.0.0 on** — engine and codegen must be the same `X.Y.Z`, prerelease
@@ -233,8 +225,8 @@ python3 tools/release-dry-run/dry_run.py --ready               # see its README 
   event for that pair tags that commit. If both upstreams released but the hub only
   shows the first event's wait (the partner's dispatch was lost), re-run that
   waiting run: it probes again and completes the pair.
-- **Prereleases** (`X.Y.Z-alpha.N`, `-beta.N`, `-rc.N`; PyPI spells the codegen
-  `X.Y.ZaN`, `X.Y.ZbN`, `X.Y.ZrcN`) are published as a GitHub prerelease that is
+- **Prereleases** (`X.Y.Z-rc.N`; PyPI spells the codegen
+  `X.Y.ZrcN`) are published as a GitHub prerelease that is
   never Latest, with `prerelease: true` downstream.
 - `client_payload.force: true` lets a 0.x event move its component backwards. On
   the 1.0 line a release older than the landed pair is refused even forced: the
@@ -309,13 +301,7 @@ The set id hashes sorted unique `source<TAB>version` lines with a final newline.
 The separate box run fetches the real sources; the owner attaches them to a
 holding release. Add registry rows only after those real list
 files and their source assets are available. The registry records the 11 EN-150
-source sets, set-12 (`linux` 6.1.190-1 from bookworm-security, first in 1.6.1; its
-other 83 sources are set-02's), set-13 (set-12 with `perl` 5.36.0-7+deb12u4 from
-bookworm-security, first in 1.6.2; its other 83 sources are set-12's), set-14
-(set-13 with `expat` 2.5.0-1+deb12u5 from bookworm-security, first in 1.6.3; its
-other 83 sources are set-13's), set-15 (set-14 with `openssl` 3.0.22-1~deb12u2
-from bookworm-security, first in 1.8.0; its other 83 sources are set-14's), set-16 (set-15 with
-`tzdata` 2026e-0+deb12u1 from bookworm-security; its other 83 sources are set-15's) and the earliest release holding each bundle.
+source sets, set-12 to set-16 and the earliest release holding each bundle.
 A new source set (an image package set not yet in docker/SOURCE-SETS.tsv) needs
 its bundle attached to an earlier or dedicated release before its first publish,
 because the guard looks up the holding release by tag before the new tag's
@@ -327,15 +313,10 @@ Those inventories established equal amd64/arm64 source/version sets. Every exact
 source archive was mirrored, with a verified published list and asset mirror
 before adding the registry row. The published 1.10.0 image passed `publish.yml`'s
 source coverage checks and runtime smoke on both architectures.
-See the [`publish` job in run 41858128823](https://github.com/pineforge-4pass/pineforge-release/actions/runs/41858128823/job/126672415990)
-for that evidence. The publication job succeeded; the workflow later failed
-during a notification step.
 Set-19 mirrors 72 source/version pairs at `v1.4.0` with `set-19.SOURCES.list`
-(set-id `25857d474e649bb731a4e830ba9103644130832d573fae221adca87cadebe9c8`);
-it updates `linux` to 6.12.116-1 while retaining set-18's other 71 sources.
+(set-id `25857d474e649bb731a4e830ba9103644130832d573fae221adca87cadebe9c8`).
 Set-20 mirrors 72 source/version pairs at `v1.4.0` with `set-20.SOURCES.list`
-(set-id `8932a268ceda3a75586c758b40a742b91c78d488d5276383105d20499ec8e672`);
-it updates `linux` to 6.12.117-1 while retaining set-19's other 71 sources.
+(set-id `8932a268ceda3a75586c758b40a742b91c78d488d5276383105d20499ec8e672`).
 The six toolchain pins map to `gcc-defaults` 1.220, `gcc-14` 14.2.0-19,
 `binutils` 2.44-3, `eigen3` 3.4.0-5, `cmake` 3.31.6-2 and `make-dfsg` 4.4.1-2.
 CMake and make remain build-only; the final inventories determine the complete
@@ -353,8 +334,8 @@ terms, so that licence does not cover the whole image:
 - **`pineforge-codegen`** (the transpiler): source-available. From codegen
   1.3.0 (images from 1.3.0 on) it is under the PineForge Source License 1.2;
   earlier releases keep the licence they shipped with: codegen 1.2.0 (the
-  1.2.0 image) the PineForge Source License 1.1, and releases up to 1.1.0
-  (the images up to 1.1.0) the PolyForm Noncommercial License 1.0.0 with a
+  1.2.0 image) the PineForge Source License 1.1, and codegen 1.0.1 to 1.1.0
+  (images 1.0.1 to 1.1.0) the PolyForm Noncommercial License 1.0.0 with a
   Personal Trading exception. Personal trading is free; investment management
   (from 1.2 of the licence this includes trading a funded-trader challenge,
   evaluation or simulated account), use by or for a company or fund,
@@ -374,8 +355,8 @@ the upstream licences listed above. The 1.2.0 image carries
 carry
 `Apache-2.0 AND LicenseRef-PolyForm-Noncommercial-1.0.0-Personal-Trading`
 (the transpiler's earlier LICENSE, the PolyForm Noncommercial License 1.0.0 as
-modified by its Personal Trading and Commercial Use sections), and images up
-to 1.0.0 carry `Apache-2.0`.
+modified by its Personal Trading and Commercial Use sections), and the 1.0.0
+image carries `Apache-2.0`.
 
 ## Harness / engine ABI
 
@@ -471,8 +452,6 @@ refuses by name a build that lacks either. The native source
 is checked against the sdist digest before extraction and compilation. These
 per-release artifact pins come from verified producer bindings (argument mappings in `scripts/release_sources.py`), separate
 from the six Debian toolchain versions below.
-The 1.10.0 engine/codegen/HPO producer triple and both HPO artifact pins stay
-unchanged by the Debian packaging refresh.
 
 The box must supply exact Debian package versions through these required
 build arguments; no toolchain version has been guessed:
@@ -516,7 +495,7 @@ URL. With neither supplied it skips with an explicit fixture message; with
 only one supplied it fails. `PINEFORGE_CODEGEN_WHEEL` can supply the real 1.5.0
 wheel for an offline run; otherwise the test fetches it from PyPI and verifies
 PyPI's digest. The same build helper must reject 0.13.2 because its real
-`pineforge-codegen<1.4,>=1.1.0` bound excludes 1.5.0, then resolve 0.15.0 without
+`pineforge-codegen<1.4` bound excludes 1.5.0, then resolve 0.15.0 without
 changing codegen. The tests also compute each target's stage dependencies,
 compare `release` with the historical runtime digest, allowing the exact trixie
 base change, and check dispatcher
