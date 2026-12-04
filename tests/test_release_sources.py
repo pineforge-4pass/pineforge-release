@@ -565,11 +565,20 @@ class SourceNoticeTest(unittest.TestCase):
                          name + ": expected one copyright-preserving doc cleanup RUN")
         return runs[0]
 
-    def run_shell(self, script, root, version="unknown"):
+    def runtime_install_and_notice_instructions(self, name):
+        stage = self.stages[name]
+        if name == "release" and stage.base in self.stages:
+            return self.stages[stage.base].instructions + stage.instructions
+        return stage.instructions
+
+    def run_shell(self, script, root, version="unknown", source_tag=None):
         shell = shutil.which("sh", path=os.defpath)
         self.assertIsNotNone(shell, "sh is required to exercise the real Dockerfile RUN")
+        env = {"PATH": os.defpath, "RELEASE_VERSION": version}
+        if source_tag is not None:
+            env["SOURCE_RELEASE_TAG"] = source_tag
         return subprocess.run([shell, "-c", script], cwd=root,
-                              env={"PATH": os.defpath, "RELEASE_VERSION": version},
+                              env=env,
                               stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10)
 
     def test_each_final_runtime_keeps_copyright_after_apt_and_before_its_notice(self):
@@ -578,11 +587,14 @@ class SourceNoticeTest(unittest.TestCase):
                 stage = self.stages[name]
                 notice_index, run = self.notice_run(name)
                 cleanup_index, cleanup = self.cleanup_run(name)
-                apt_runs = [(index, body) for index, (keyword, body) in enumerate(stage.instructions)
+                install_and_notice = self.runtime_install_and_notice_instructions(name)
+                inherited_count = len(install_and_notice) - len(stage.instructions)
+                apt_runs = [(index, body) for index, (keyword, body) in enumerate(install_and_notice)
                             if keyword == "RUN" and "apt-get install" in body]
-                self.assertEqual(len(apt_runs), 1, "test must see the final stage's real apt RUN")
+                self.assertEqual(len(apt_runs), 1, "test must see the runtime's real apt RUN")
                 apt_index, apt = apt_runs[0]
-                self.assertLess(apt_index, cleanup_index, "copyright cleanup must follow apt")
+                self.assertLess(apt_index, inherited_count + cleanup_index,
+                                "copyright cleanup must follow apt")
                 self.assertLess(cleanup_index, notice_index, "copyright cleanup must precede the notice")
                 self.assertEqual(apt.count("rm -rf"), 1)
                 self.assertEqual(shlex.split(apt.split("rm -rf", 1)[1]),
@@ -612,7 +624,8 @@ class SourceNoticeTest(unittest.TestCase):
                 self.assertIn(NOTICE_PATH, run)
                 labels = " ".join(body for keyword, body in stage.instructions if keyword == "LABEL")
                 self.assertIn(f'io.pineforge.sources.notice="{NOTICE_PATH}"', labels)
-                self.assertIn(f'io.pineforge.sources.url="{RELEASES_URL}/tag/${{RELEASE_VERSION}}"', labels)
+                self.assertIn(f'io.pineforge.sources.url="{RELEASES_URL}'
+                              '${SOURCE_RELEASE_TAG:+/tag/}${SOURCE_RELEASE_TAG}"', labels)
                 copies = [body for keyword, body in stage.instructions if keyword == "COPY"]
                 self.assertIn("docker/SOURCES.txt.in /tmp/pineforge-SOURCES.txt.in", copies)
 
@@ -686,7 +699,7 @@ class SourceNoticeTest(unittest.TestCase):
                     self.assertEqual(done.returncode, 0,
                                      "absent or empty doc paths must not fail the build: " + done.stderr)
 
-    def assert_notice_rendered(self, run, version, expected_url):
+    def render_notice(self, run, version, source_tag):
         # Execute the actual RUN body; only the two image paths are relocated.
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -695,20 +708,24 @@ class SourceNoticeTest(unittest.TestCase):
             template.write_text(self.template, encoding="utf-8")
             script = run.replace("/usr/share/doc/pineforge", shlex.quote(str(notice_dir))).replace(
                 "/tmp/pineforge-SOURCES.txt.in", shlex.quote(str(template)))
-            done = self.run_shell(script, root, version)
+            done = self.run_shell(script, root, version, source_tag)
             self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
             notice = notice_dir / "SOURCES.txt"
             self.assertTrue(notice.is_file(), "notice RUN must write the declared SOURCES.txt path")
             rendered = notice.read_text(encoding="utf-8")
-            self.assertIn("  " + expected_url + "\n", rendered,
-                          "notice RUN must write the expected URL to SOURCES.txt")
             self.assertNotIn("@RELEASE_VERSION@", rendered)
             self.assertFalse(template.exists(), "notice RUN must remove its temporary template")
-            if version == "unknown":
-                self.assertNotIn(RELEASES_URL + "/tag/", rendered)
-                self.assertIn("Local build: use the releases page to locate mirrored Debian sources.\n", rendered)
-            else:
-                self.assertNotIn("Local build:", rendered)
+            return rendered
+
+    def assert_notice_rendered(self, run, version, expected_url, *, source_tag=None):
+        rendered = self.render_notice(run, version, source_tag)
+        self.assertIn("  " + expected_url + "\n", rendered,
+                      "notice RUN must write the expected URL to SOURCES.txt")
+        if not source_tag:
+            self.assertNotIn(RELEASES_URL + "/tag/", rendered)
+            self.assertIn("Local build: use the releases page to locate mirrored Debian sources.\n", rendered)
+        else:
+            self.assertNotIn("Local build:", rendered)
 
     def test_real_notice_run_writes_tagged_prerelease_and_local_urls(self):
         for name in ("release", "hpo"):
@@ -717,7 +734,56 @@ class SourceNoticeTest(unittest.TestCase):
                                           ("v1.6.0-rc.1", RELEASES_URL + "/tag/v1.6.0-rc.1"),
                                           ("unknown", RELEASES_URL)):
                 with self.subTest(stage=name, version=version):
-                    self.assert_notice_rendered(run, version, expected_url)
+                    self.assert_notice_rendered(run, version, expected_url,
+                                                source_tag=None if version == "unknown" else version)
+
+    def test_real_notice_run_uses_the_source_set_release_tag(self):
+        for name in ("release", "hpo"):
+            with self.subTest(stage=name):
+                _, run = self.notice_run(name)
+                self.assert_notice_rendered(run, "v1.6.0", RELEASES_URL + "/tag/v1.5.0",
+                                            source_tag="v1.5.0")
+
+    def test_hpo_notice_render_matches_release_notice_render(self):
+        _, release = self.notice_run("release")
+        _, hpo = self.notice_run("hpo")
+        source_tag = "v1.5.0"
+        self.assertEqual(self.render_notice(hpo, "v1.7.0", source_tag),
+                         self.render_notice(release, "v1.6.0", source_tag))
+
+    def test_real_notice_run_uses_local_notice_without_source_set_release_tag(self):
+        for name in ("release", "hpo"):
+            _, run = self.notice_run(name)
+            for source_tag in (None, ""):
+                with self.subTest(stage=name, source_tag=source_tag):
+                    self.assert_notice_rendered(run, "v1.6.0", RELEASES_URL, source_tag=source_tag)
+
+    def test_source_release_tag_arg_follows_each_stage_package_install(self):
+        for name in ("release", "hpo"):
+            with self.subTest(stage=name):
+                instructions = self.runtime_install_and_notice_instructions(name)
+                source_args = [(index, body) for index, (keyword, body)
+                               in enumerate(instructions)
+                               if keyword == "ARG" and body.partition("=")[0] == "SOURCE_RELEASE_TAG"]
+                self.assertEqual([body for _, body in source_args], ["SOURCE_RELEASE_TAG="])
+                package_runs = [index for index, (keyword, body)
+                                in enumerate(instructions)
+                                if keyword == "RUN" and "apt-get install" in body]
+                self.assertTrue(package_runs, f"{name} must install packages")
+                copy_index = next(index for index, (keyword, body)
+                                  in enumerate(instructions)
+                                  if keyword == "COPY" and "SOURCES.txt.in" in body)
+                self.assertGreater(source_args[0][0], max(package_runs))
+                self.assertEqual(source_args[0][0], copy_index + 1)
+
+    def test_runtime_stages_have_no_run_after_their_notice_layer(self):
+        for name in ("release", "hpo"):
+            with self.subTest(stage=name):
+                notice_index, _ = self.notice_run(name)
+                later_runs = [index for index, (keyword, _)
+                              in enumerate(self.stages[name].instructions)
+                              if index > notice_index and keyword == "RUN"]
+                self.assertEqual(later_runs, [])
 
     def test_a_typo_in_either_real_notice_redirect_is_detected(self):
         for name in ("release", "hpo"):
@@ -731,12 +797,13 @@ class SourceNoticeTest(unittest.TestCase):
                     altered = run[:redirect.start(1)] + NOTICE_PATH + ".wrong" + run[redirect.end(1):]
                     self.assertNotEqual(altered, run)
                     with self.assertRaisesRegex(AssertionError, "notice RUN must write"):
-                        self.assert_notice_rendered(altered, version, url)
+                        self.assert_notice_rendered(altered, version, url,
+                                                    source_tag=None if version == "unknown" else version)
 
     def test_every_stage_that_expands_release_version_declares_the_argument(self):
-        # A build ARG is local to its stage: `FROM release AS hpo` does not inherit the value
-        # (only ENV is inherited). Without its own ARG the hpo image would name an empty tag.
-        for name in ("release", "hpo"):
+        # A build ARG is local to its stage: each runtime stage renders its own notice after its installs, so the notice never changes an install layer's parent.
+        self.assertIn("release-base", self.stages)
+        for name in ("release-base", "hpo"):
             with self.subTest(stage=name):
                 declared = [body for keyword, body in self.stages[name].instructions
                             if keyword == "ARG" and body.split("=", 1)[0] == "RELEASE_VERSION"]
@@ -752,6 +819,69 @@ class SourceNoticeTest(unittest.TestCase):
 
     def test_default_remains_a_no_op_release_alias(self):
         self.assertEqual(self.stages["default"].instructions, (("FROM", "release AS default"),))
+
+
+class SourceNoticeWorkflowTest(unittest.TestCase):
+    BUILD_PAIRS = (
+        ("Inspect release amd64", "Build + push (multi-arch)"),
+        ("Inspect release arm64", "Build + push (multi-arch)"),
+        ("Inspect hpo amd64", "Build + push hpo (multi-arch)"),
+        ("Inspect hpo arm64", "Build + push hpo (multi-arch)"),
+    )
+
+    @classmethod
+    def setUpClass(cls):
+        workflow = (REPO / ".github" / "workflows" / "publish.yml").read_text(encoding="utf-8")
+        cls.steps = dict(re.findall(r"^      - name: ([^\n]+)\n(.*?)(?=^      - |\Z)",
+                                    workflow, re.M | re.S))
+
+    def build_arg_lines(self, step, argument):
+        self.assertIn(step, self.steps)
+        block = re.search(r"^          build-args: \|\n((?: {12}\S[^\n]*\n)+)",
+                          self.steps[step], re.M)
+        self.assertIsNotNone(block, f"{step} must have a build-args block")
+        lines = [line.strip() for line in block[1].splitlines()]
+        return [line for line in lines if line.partition("=")[0] == argument]
+
+    def test_publish_builds_pass_source_tag_only_to_push(self):
+        for inspect, push in self.BUILD_PAIRS:
+            with self.subTest(inspect=inspect, push=push):
+                self.assertEqual(self.build_arg_lines(inspect, "SOURCE_RELEASE_TAG"), [])
+                self.assertEqual(
+                    self.build_arg_lines(push, "SOURCE_RELEASE_TAG"),
+                    ["SOURCE_RELEASE_TAG=${{ steps.source_set.outputs.release-tag }}"])
+
+    def test_publish_builds_keep_release_version_identical_between_inspection_and_push(self):
+        for inspect, push in self.BUILD_PAIRS:
+            with self.subTest(inspect=inspect, push=push):
+                versions = self.build_arg_lines(push, "RELEASE_VERSION")
+                self.assertEqual(versions, ["RELEASE_VERSION=${{ env.RELEASE_TAG }}"])
+                self.assertEqual(self.build_arg_lines(inspect, "RELEASE_VERSION"), versions)
+
+    def test_publish_rejects_an_empty_source_set_release_tag_before_push(self):
+        guard_name = "Require source set release tag"
+        self.assertIn(guard_name, self.steps)
+        guard = self.steps[guard_name]
+        self.assertIn("SOURCE_RELEASE_TAG: ${{ steps.source_set.outputs.release-tag }}", guard)
+        order = list(self.steps)
+        self.assertLess(order.index("Locate Debian source bundle"), order.index(guard_name))
+        for step in ("Read Debian source release assets", "Build + push (multi-arch)",
+                     "Build + push hpo (multi-arch)"):
+            self.assertLess(order.index(guard_name), order.index(step))
+        script = re.search(r"^        run: \|\n((?: {10}[^\n]*\n|\n)+)", guard, re.M)
+        self.assertIsNotNone(script, "expected the workflow's guard RUN body")
+        bash = shutil.which("bash", path=os.defpath)
+        self.assertIsNotNone(bash, "bash is required to exercise the workflow guard")
+        for source_tag, status in (("v1.5.0", 0), ("", 1)):
+            with self.subTest(source_tag=source_tag):
+                done = subprocess.run(
+                    [bash, "--noprofile", "--norc", "-c", script[1]],
+                    env={"PATH": os.defpath, "SOURCE_RELEASE_TAG": source_tag},
+                    stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=10,
+                )
+                self.assertEqual(done.returncode, status, done.stdout + done.stderr)
+                if not source_tag:
+                    self.assertIn("source-set release tag is required", done.stdout)
 
 
 def _deletion_commands(text: str) -> list[str]:
