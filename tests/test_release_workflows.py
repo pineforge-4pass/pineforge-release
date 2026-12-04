@@ -1492,6 +1492,20 @@ class SourceMirrorWorkflowTest(unittest.TestCase):
             self.assertIn(f'"$RUNNER_TEMP/debian-{arch}.tsv"', run)
         self.assertEqual(run.count("${binary:Package}\\t${Version}\\t${source:Package}\\t${source:Version}\\n"), 2)
 
+    def test_both_inventories_are_kept_as_a_run_artifact_before_the_lookup(self):
+        name = "Keep the Debian package inventories"
+        self.assertIn(name, self.named, "a failed lookup must leave the two inventories behind")
+        keep = self.named[name]
+        self.assertEqual(keep["uses"].split("@")[0], "actions/upload-artifact")
+        self.assertRegex(keep["uses"], r"@[0-9a-f]{40}$")
+        self.assertNotIn("if", keep)
+        self.assertNotIn("continue-on-error", keep)
+        paths = [line.strip() for line in keep["with"]["path"].splitlines() if line.strip()]
+        self.assertEqual(sorted(paths), ["${{ runner.temp }}/debian-amd64.tsv", "${{ runner.temp }}/debian-arm64.tsv"])
+        self.assertEqual(keep["with"]["if-no-files-found"], "error")
+        self.assertLess(self.steps.index(self.named["Read Debian package inventories"]), self.steps.index(keep))
+        self.assertLess(self.steps.index(keep), self.steps.index(self.named["Locate Debian source bundle"]))
+
     def test_bundle_location_and_metadata_come_from_the_registry_and_get_requests(self):
         locate = self.named["Locate Debian source bundle"]
         self.assertEqual(locate["id"], "source_set")
