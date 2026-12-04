@@ -74,12 +74,12 @@ Schema:
       }
     }
 
-applied_runtime (and so provenance.runtime) also holds "syminfo" when --syminfo
-set a lot grid ({"qty_step": float, "mincontract": float}) or declared a
-series_origin_ms (see series_origin_echo for first-bar, offset and warning
-fields). The origin enables both EMA warmup and request.security aggregation
-from the first whole bucket at/after it, with plain expressions na until
-completion. Without either declaration the key is absent.
+applied_runtime (and so provenance.runtime) also holds "syminfo" for a lot grid
+({"qty_step": float}, with "mincontract" when supplied), a flat series_origin_ms
+(see series_origin_echo), or the runner's ordered syminfo_metadata object.
+The latter is recorded as [name, value] pairs in setter order, including explicit
+zeros; nonfinite doubles use their text spelling. An origin enables both warmup
+contexts; later raw settings win. Without these declarations the key is absent.
 
 applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
 symbols' bars for request.security (see load_symbol_feeds):
@@ -196,7 +196,7 @@ import tempfile
 import time
 import traceback
 import types
-from contextlib import ExitStack
+from contextlib import ExitStack, suppress
 from datetime import datetime, timezone
 from itertools import chain, repeat
 from pathlib import Path
@@ -2608,12 +2608,12 @@ def engine_version(lib: ctypes.CDLL) -> dict:
     return eng
 
 
-# pf_report_t is CALLER-allocated: a .so built against a different ABI
-# writes past (or short of) our ReportC buffer. Assert version up front.
+# pf_report_t is CALLER-allocated: growth can make a mismatched .so write
+# past (or short of) our ReportC buffer. Check the module stamp up front.
 # v4 added the live accessors and broker_state_hash after equity_curve_len.
-# The mirrors already carry those fields; v5 requires rebuilt 1.8.0 modules
-# without growing the C report/trade layouts.
-EXPECTED_PF_ABI = 5
+# v5 requires rebuilt 1.8.0 modules. v6 appends limit_fill_penetration_ticks
+# to pf_native_run_spec_v1 in 1.15.0. Neither grows the C report/trade layouts.
+EXPECTED_PF_ABI = 6
 
 
 def check_abi(lib: ctypes.CDLL) -> None:
@@ -2961,7 +2961,7 @@ _REQUIRED_EXPORTS = ("strategy_create", "strategy_set_input", "strategy_set_over
 
 def load_strategy(so_path: Path) -> ctypes.CDLL:
     try:
-        lib = ctypes.CDLL(str(so_path))
+        lib = ctypes.CDLL(_strategy_load_path(so_path))
     except OSError as e:
         raise StrategyLibraryError(f"cannot load the strategy library: {e}",
                                    {"reason": "load_failed"}) from None
@@ -3043,9 +3043,21 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
     for _n in ("strategy_set_syminfo_mintick", "strategy_set_syminfo_pointvalue"):
         if hasattr(lib, _n):
             getattr(lib, _n).argtypes = [ctypes.c_void_p, ctypes.c_double]
-    for _n in ("strategy_set_syminfo_timezone", "strategy_set_syminfo_session"):
+    # The price-banded tick table (syminfo.variable_tick_size): thresholds, ticks, count.
+    if hasattr(lib, "strategy_set_syminfo_tick_table"):
+        lib.strategy_set_syminfo_tick_table.argtypes = [
+            ctypes.c_void_p, ctypes.POINTER(ctypes.c_double),
+            ctypes.POINTER(ctypes.c_double), ctypes.c_int]
+        lib.strategy_set_syminfo_tick_table.restype = ctypes.c_int
+    for _n in ("strategy_set_syminfo_timezone", "strategy_set_syminfo_session",
+               "strategy_set_syminfo_type"):
         if hasattr(lib, _n):
             getattr(lib, _n).argtypes = [ctypes.c_void_p, ctypes.c_char_p]
+            getattr(lib, _n).restype = None
+    if hasattr(lib, "strategy_set_syminfo_string"):
+        lib.strategy_set_syminfo_string.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p]
+        lib.strategy_set_syminfo_string.restype = ctypes.c_int
     if hasattr(lib, "strategy_set_syminfo_metadata"):
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
@@ -3155,6 +3167,10 @@ def _bind_scratch_tables(lib) -> None:
         lib.strategy_set_scratch_tables_v1.argtypes = [
             ctypes.c_void_p, ctypes.POINTER(ScratchTablesC)]
         lib.strategy_set_scratch_tables_v1.restype = ctypes.c_int
+    setter = getattr(lib, "strategy_set_scratch_live_order_ids_limit_v1", None)
+    if setter is not None:
+        setter.argtypes = [ctypes.c_void_p, ctypes.c_uint64]
+        setter.restype = ctypes.c_int
 
 
 def default_scratch_manifest(bars: int | None) -> ScratchTablesC:
@@ -3176,7 +3192,8 @@ def default_scratch_manifest(bars: int | None) -> ScratchTablesC:
         262144, 25165824, 32768, 4227072, 65536, 4194304, 27, 6912, roots)
 
 
-def apply_scratch_tables(lib, state, manifest: ScratchTablesC) -> None:
+def apply_scratch_tables(lib, state, manifest: ScratchTablesC,
+                         live_order_ids_limit: int | None = None) -> None:
     """Install this run/trial's admission before its first execution; no fallback."""
     setter = getattr(lib, "strategy_set_scratch_tables_v1", None)
     if setter is None:
@@ -3185,6 +3202,14 @@ def apply_scratch_tables(lib, state, manifest: ScratchTablesC) -> None:
             {"reason": "setter_missing"})
     if setter(state, ctypes.byref(manifest)) != 0:
         raise _engine_invariant("the fresh strategy refused its scratch-table manifest")
+    if live_order_ids_limit is not None:
+        set_limit = getattr(lib, "strategy_set_scratch_live_order_ids_limit_v1", None)
+        if set_limit is None:
+            raise StrategyLibraryError(
+                "--limit-live-order-ids requires strategy_set_scratch_live_order_ids_limit_v1",
+                {"reason": "setter_missing"})
+        if set_limit(state, live_order_ids_limit) != 0:
+            raise _engine_invariant("the fresh strategy refused its live order ID limit")
 
 
 def _bind_outputs(lib) -> None:
@@ -3408,19 +3433,66 @@ class OutputsError(RunFailure, ValueError):
     one failure line (exit 1)."""
 
 
+_TICK_TABLE_NUMBER_RE = re.compile(r"(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)")
+
+
+def _parse_variable_tick_size(raw):
+    """Read syminfo.variable_tick_size, TradingView's price-banded tick table: a
+    tick, then the threshold up to which it applies, ..., then the tick above the
+    last threshold ("0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"). Returns
+    (thresholds, ticks, the numbers joined by single spaces). Each malformed form
+    is SyminfoError symbol_metadata_rejected{field: price_tick_table} with its
+    own message: not a string, a count of numbers that is even or under three, a
+    number that is not a plain decimal or is out of range, a tick or a threshold
+    that is not positive, and thresholds that do not ascend."""
+    def refused(why):
+        return SyminfoError("syminfo.variable_tick_size " + why,
+                            "symbol_metadata_rejected", {"field": "price_tick_table"})
+
+    if not isinstance(raw, str):
+        raise refused("must be a string of numbers, got " + json.dumps(raw)[:80])
+    tokens = raw.split()
+    if len(tokens) < 3 or len(tokens) % 2 == 0:
+        raise refused("must hold a tick, then threshold and tick pairs (an odd count of at "
+                      f"least 3 numbers), got {len(tokens)}")
+    numbers = []
+    for position, token in enumerate(tokens, start=1):
+        if not _TICK_TABLE_NUMBER_RE.fullmatch(token):
+            raise refused(f"number {position} is not a plain decimal number: {token[:40]}")
+        number = float(token)
+        if not math.isfinite(number):
+            raise refused(f"number {position} is out of range: {token[:40]}")
+        numbers.append(number)
+    ticks, thresholds = numbers[0::2], numbers[1::2]
+    for position, tick in enumerate(ticks):
+        if not tick > 0:
+            raise refused(f"tick {position + 1} must be positive, got "
+                          f"{tokens[2 * position][:40]}")
+    for position, threshold in enumerate(thresholds):
+        if not threshold > 0:
+            raise refused(f"threshold {position + 1} must be positive, got "
+                          f"{tokens[2 * position + 1][:40]}")
+        if position and not threshold > thresholds[position - 1]:
+            raise refused(f"threshold {position + 1} must be above threshold {position}, got "
+                          f"{tokens[2 * position + 1][:40]} after "
+                          f"{tokens[2 * position - 1][:40]}")
+    return thresholds, ticks, " ".join(tokens)
+
+
 # This file is vendored: pineforge-release copies it from the pineforge-engine
-# tag at every release. Keep the lot-grid handling (mincontract) identical in
+# tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
 def apply_syminfo(lib, strat, syminfo_path):
     """Apply syminfo.json (data-worker schema) via strategy_set_syminfo_*.
     Tolerant: missing keys skipped. Accepts {"syminfo": {...}} or a flat dict.
 
-    mincontract (TradingView's syminfo.mincontract, the instrument's lot size)
-    is strict: absent or null applies nothing; anything else must be a positive
-    finite JSON number, else SyminfoError lot_grid_rejected before any setter
-    runs. A valid one is set first, as the metadata key qty_step (the engine
-    floors order quantities to that grid) and as mincontract (what
-    syminfo.mincontract reads return).
+    qty_step and mincontract (TradingView's syminfo.mincontract, the instrument's
+    lot size) are strict: absent or null applies nothing; anything else must
+    be a positive finite JSON number, else SyminfoError lot_grid_rejected
+    before any setter runs. An explicit qty_step supplies the grid; otherwise
+    a valid mincontract supplies it. The minimum is also set as mincontract
+    for syminfo.mincontract reads, preserving its own value when both differ.
+    JSON member order does not change precedence.
 
     Every value is read before any setter runs. A file that cannot be read, is
     not JSON or holds no syminfo object, and a mintick, pointvalue, timezone or
@@ -3434,8 +3506,19 @@ def apply_syminfo(lib, strat, syminfo_path):
     series_origin_ms is a positive JSON integer declaring the reference series'
     first bar open. Absent/null applies nothing; malformed values are
     syminfo_unreadable{reason: value_type}.
-    Returns the applied lot metadata and/or series_origin_ms for
-    applied_runtime["syminfo"], or {} when neither was applied."""
+    variable_tick_size is TradingView's price-banded tick table as one string
+    (_parse_variable_tick_size). Absent/null applies nothing. A well-formed
+    string is installed through strategy_set_syminfo_tick_table after every
+    other setter and recorded as variable_tick_size; a malformed one, and a
+    table the engine refuses, is symbol_metadata_rejected{field:
+    price_tick_table}.
+    The runner's syminfo_metadata object carries other numeric members in
+    setter order, separate from the flat catalog fields. Only overrides in
+    _pineforge_runner_syminfo use the optional type and string setters. A
+    runner marker acknowledges reader protocol runner-syminfo/v1; missing
+    optional exports warn or refuse under PINEFORGE_STRICT_METADATA.
+    Returns the applied lot/origin and ordered raw metadata for
+    applied_runtime["syminfo"], or {} when none was applied."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
 
@@ -3463,8 +3546,11 @@ def apply_syminfo(lib, strat, syminfo_path):
                          "not_object")
     applied = {}
     calls = []
-    lot = si.get("mincontract")
-    if lot is not None:
+    lot_values = {}
+    for key in ("qty_step", "mincontract"):
+        lot = si.get(key)
+        if lot is None:
+            continue
         try:
             v = (float(lot) if isinstance(lot, (int, float))
                  and not isinstance(lot, bool) else math.nan)
@@ -3472,11 +3558,18 @@ def apply_syminfo(lib, strat, syminfo_path):
             v = math.nan
         if not (math.isfinite(v) and v > 0):
             raise SyminfoError(
-                "syminfo.mincontract must be a positive finite number, got "
+                f"syminfo.{key} must be a positive finite number, got "
                 + json.dumps(lot)[:80], "lot_grid_rejected")
-        meta = setter("strategy_set_syminfo_metadata", "mincontract")
-        calls += [(meta, b"qty_step", v), (meta, b"mincontract", v)]
-        applied = {"qty_step": v, "mincontract": v}
+        lot_values[key] = v
+    if lot_values:
+        meta = setter("strategy_set_syminfo_metadata",
+                      "qty_step" if "qty_step" in lot_values else "mincontract")
+        step = lot_values.get("qty_step", lot_values.get("mincontract"))
+        calls.append((meta, b"qty_step", step))
+        applied["qty_step"] = step
+        if "mincontract" in lot_values:
+            calls.append((meta, b"mincontract", lot_values["mincontract"]))
+            applied["mincontract"] = lot_values["mincontract"]
     origin = si.get("series_origin_ms")
     if origin is not None:
         if type(origin) is not int or origin <= 0:
@@ -3486,6 +3579,56 @@ def apply_syminfo(lib, strat, syminfo_path):
         meta = setter("strategy_set_syminfo_metadata", "series_origin_ms")
         calls.append((meta, b"series_origin_ms", origin))
         applied["series_origin_ms"] = origin
+    tick_table = None
+    if si.get("variable_tick_size") is not None:
+        tick_table = _parse_variable_tick_size(si["variable_tick_size"]) + (
+            setter("strategy_set_syminfo_tick_table", "variable_tick_size"),)
+    # Unmarked catalog strings remain descriptive. Only named overrides use setters.
+    runner = si.get("_pineforge_runner_syminfo")
+    optional_missing = []
+    optional_missing_exports = []
+    if isinstance(runner, dict):
+        sys.stderr.write("pineforge: runner syminfo protocol=1\n")
+        sys.stderr.flush()
+        member = runner.get("type")
+        if member:
+            if hasattr(lib, "strategy_set_syminfo_type"):
+                with suppress(UnicodeEncodeError):
+                    calls.append((lib.strategy_set_syminfo_type, str(member).encode()))
+            else:
+                optional_missing.append("type")
+                optional_missing_exports.append("strategy_set_syminfo_type")
+        strings = runner.get("strings")
+        if isinstance(strings, dict):
+            for key, member in strings.items():
+                if member is None or str(member) == "":
+                    continue
+                if hasattr(lib, "strategy_set_syminfo_string"):
+                    with suppress(UnicodeEncodeError):
+                        calls.append((lib.strategy_set_syminfo_string,
+                                      key.encode(), str(member).encode()))
+                else:
+                    optional_missing.append(str(key))
+                    optional_missing_exports.append("strategy_set_syminfo_string")
+
+    # Even raw numbers named "type" or "currency" go to the numeric setter.
+    raw = si.get("syminfo_metadata")
+    meta = getattr(lib, "strategy_set_syminfo_metadata", None)
+    if isinstance(raw, dict) and meta is not None:
+        submitted = []
+        for key, value in raw.items():
+            if key in ("qty_step", "mincontract"):
+                continue  # only the validated lot declarations above set the grid
+            try:
+                name, number = key.encode(), float(value)
+            except (TypeError, ValueError, OverflowError):
+                continue
+            calls.append((meta, name, number))
+            # An array preserves last-writer order even in a canonical (sorted)
+            # fingerprint. JSON cannot represent a nonfinite double as a number.
+            submitted.append([key, number if math.isfinite(number) else str(number)])
+        if submitted:
+            applied["syminfo_metadata"] = submitted
     for key, name, present, convert, kind in (
             ("mintick", "strategy_set_syminfo_mintick", "mintick" in si, float, "a number"),
             ("pointvalue", "strategy_set_syminfo_pointvalue", "pointvalue" in si, float,
@@ -3508,8 +3651,30 @@ def apply_syminfo(lib, strat, syminfo_path):
                                    {"reason": "syminfo_mintick_invalid"})
             raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
         calls.append((setter(name, key), value))
+    if optional_missing:
+        names = ", ".join(dict.fromkeys(optional_missing))
+        exports = ", ".join(dict.fromkeys(optional_missing_exports))
+        if os.environ.get("PINEFORGE_STRICT_METADATA") in ("1", "true", "yes", "on"):
+            raise SyminfoError(
+                "syminfo key(s) the image cannot apply: "
+                f"{names}; missing optional export(s): {exports}; "
+                "use --runner ctypes",
+                "strategy_library_incompatible", {"reason": "setter_missing"})
+        sys.stderr.write(
+            "warning: --runner docker does not apply syminfo key(s): "
+            f"{names}; the results do not apply them.\n")
+        sys.stderr.flush()
     for call in calls:
         call[0](strat, *call[1:])
+    if tick_table is not None:
+        thresholds, ticks, shown, install = tick_table
+        count = len(thresholds)
+        status = install(strat, (ctypes.c_double * count)(*thresholds),
+                         (ctypes.c_double * (count + 1))(*ticks), count)
+        if status:
+            raise SyminfoError("the engine refused syminfo.variable_tick_size " + shown,
+                               "symbol_metadata_rejected", {"field": "price_tick_table"})
+        applied["variable_tick_size"] = shown
     return applied
 
 
@@ -4618,6 +4783,7 @@ _RUN_REQUEST_OPTIONS = frozenset({
     "magnifier_samples", "magnifier_dist", "generated_cpp", "transpiled", "syminfo",
     "trade_start_ms", "chart_tz", "magnifier_volume_weighted", "bench", "warmup",
     "repeats", "symbol_feeds", "ohlcv_bin", "verify_bin", "report_sink", "run_id", "spill_dir",
+    "limit_output_series", "limit_map_pairs",
 })
 
 
@@ -5106,8 +5272,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         """A fresh, fully configured strategy state (the ordinary run's setup without the
         legacy trade-start gate, which selected mode refuses); freed again if it fails."""
         nonlocal syminfo_applied
-        st = create_strategy(lib, checked, getattr(args, "max_output_series", None),
-                             getattr(args, "max_map_pairs", None))
+        st = _create_strategy_with_ta_lookback(
+            lib, checked, args)
         sink = None
         try:
             apply_settings(lib, st, inputs, overrides, checked)
@@ -5125,7 +5291,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             if args.outputs:
                 enable_outputs(lib, st)
             if args.profile == "jailed":
-                apply_scratch_tables(lib, st, default_scratch_manifest(fed_count))
+                apply_scratch_tables(lib, st, default_scratch_manifest(fed_count),
+                                     getattr(args, "live_order_ids_limit", None))
                 args._scratch_arena_admitted = _require_jailed_arena(lib, st)
             sink = _new_report_sink(lib, st, args)
             if getattr(args, "report_replay", False) or getattr(args, "report_replay_sink", None):
@@ -5595,6 +5762,10 @@ def _main(argv, binary_inputs) -> int:
     ap._legacy_usage = ap.format_usage()
     ap.add_argument("--metrics-only", nargs="?", const="auto", choices=("auto", "legacy"),
                     default=None, help="Omit trade/curve arrays and volatile counters; bare = auto.")
+    ap.add_argument("--limit-live-order-ids", dest="live_order_ids_limit", type=_live_order_ids_count,
+                    default=None, metavar="N",
+                    help="Jailed profile: maximum simultaneously active order IDs. Zero removes "
+                         "the separate live limit; omission uses the loaded library's default.")
     all_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
     argv = _legacy_abbreviations(argv, legacy_long, all_long)
     argv = _legacy_abbreviations(argv, pre_profile_long, all_long)
@@ -5608,6 +5779,8 @@ def _main(argv, binary_inputs) -> int:
                 setattr(args, name, limit)
     if args.profile not in ("unjailed", "jailed"):
         raise _request_invalid("PINEFORGE_RUN_JSON_PROFILE must be unjailed or jailed", "arguments")
+    if args.live_order_ids_limit is not None and args.profile != "jailed":
+        raise _request_invalid("--limit-live-order-ids requires the jailed profile", "arguments")
     missing = []
     if args.so is None:
         missing.append("--so")
@@ -5714,8 +5887,8 @@ def _main(argv, binary_inputs) -> int:
         Match the validation harness's setup and free a state whose
         configuration fails before propagating its failure."""
         nonlocal syminfo_applied
-        st = create_strategy(lib, checked, getattr(args, "max_output_series", None),
-                             getattr(args, "max_map_pairs", None))
+        st = _create_strategy_with_ta_lookback(
+            lib, checked, args)
         sink = None
         try:
             apply_settings(lib, st, inputs, overrides, checked)
@@ -5735,7 +5908,7 @@ def _main(argv, binary_inputs) -> int:
             if args.outputs:
                 enable_outputs(lib, st)
             if args.profile == "jailed":
-                apply_scratch_tables(lib, st, default_scratch_manifest(n))
+                apply_scratch_tables(lib, st, default_scratch_manifest(n), args.live_order_ids_limit)
                 args._scratch_arena_admitted = _require_jailed_arena(lib, st)
             sink = _new_report_sink(lib, st, args, body=body)
             if body and (getattr(args, "report_replay", False)
@@ -9564,19 +9737,45 @@ class _MetricsOnlyRun:
         return self.result(recovered_settings)
 
 
+def _nonnegative_int64(text, description):
+    digits = text.lstrip("0") or "0"
+    if (not re.fullmatch(r"[0-9]+", text) or len(digits) > 19
+            or int(digits) > (1 << 63) - 1):
+        raise argparse.ArgumentTypeError("expected a nonnegative int64 " + description)
+    return int(digits)
+
+
 def _output_series_count(text):
-    if not re.fullmatch(r"[0-9]+", text) or int(text) > (1 << 63) - 1:
-        raise argparse.ArgumentTypeError("expected a nonnegative int64 series count")
-    return int(text)
+    return _nonnegative_int64(text, "series count")
 
 
 def _map_pairs_count(text):
-    if not re.fullmatch(r"[0-9]+", text) or int(text) > (1 << 63) - 1:
-        raise argparse.ArgumentTypeError("expected a nonnegative int64 map-pair count")
-    return int(text)
+    return _nonnegative_int64(text, "map-pair count")
+
+
+def _live_order_ids_count(text):
+    digits = text.lstrip("0") or "0"
+    if (not re.fullmatch(r"[0-9]+", text) or len(digits) > 20
+            or int(digits) > (1 << 64) - 1):
+        raise argparse.ArgumentTypeError("expected a nonnegative uint64 order ID count")
+    return int(digits)
+
+
+def _ta_lookback_count(text):
+    return _nonnegative_int64(text, "lookback")
+
+
+def tv_compat_from_environment() -> bool:
+    return os.environ.get("PINEFORGE_TV_COMPAT") in ("1", "true", "yes", "on")
 
 
 def _parse_output_series_limit(parser, argv):
+    # The guarded compile path leaves these settings in the inherited environment.
+    # argparse converts string defaults with the option's type; explicit flags win.
+    parser.set_defaults(
+        max_inventory_bytes=os.environ.get("PINEFORGE_MAX_INVENTORY_BYTES"),
+        tv_compat=tv_compat_from_environment(),
+    )
     parser.add_argument(
         "--limit-output-series", dest="max_output_series", type=_output_series_count,
         default=None, metavar="N",
@@ -9586,6 +9785,12 @@ def _parse_output_series_limit(parser, argv):
         default=None, metavar="N",
         help="Maximum distinct pairs per map; 0 or omitted means no limit. "
              "Use 50000 for TradingView parity.")
+    parser.add_argument(
+        "--limit-ta-lookback", dest="ta_lookback", type=_ta_lookback_count,
+        default=os.environ.get("PINEFORGE_LIMIT_TA_LOOKBACK"), metavar="N",
+        help="Maximum bars back for series-length TA windows; 0 means unlimited. "
+             "Defaults to PINEFORGE_LIMIT_TA_LOOKBACK, then 15000 with --tv-compat "
+             "or unlimited without it.")
     return parser.parse_args(argv)
 
 
@@ -9639,6 +9844,8 @@ def _create_strategy_with_output_limit(lib, checked: bool, max_output_series=Non
 
 def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None):
     """Install map policy before construction, then restore the thread default."""
+    if max_map_pairs == 0:
+        max_map_pairs = None
     name = "pf_map_pairs_limit_set_checked"
     if not hasattr(lib, name):
         if max_map_pairs is not None:
@@ -9663,10 +9870,39 @@ def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=No
         setter(None, error, len(error))
 
 
+def _create_strategy_with_ta_lookback(lib, checked, args):
+    maximum = getattr(args, "ta_lookback", None)
+    options = (getattr(args, "max_output_series", None), getattr(args, "max_map_pairs", None))
+    name = "pf_ta_lookback_limit_set_checked"
+    setter = getattr(lib, name, None)
+    if setter is None:
+        if maximum is not None:
+            raise StrategyLibraryError(
+                f"the library lacks {name}; rebuild to configure TA lookback",
+                {"reason": "symbol_missing"})
+        # Older modules already use the original fixed series window limit.
+        return create_strategy(lib, checked, *options)
+    if maximum is None and getattr(args, "tv_compat", False):
+        maximum = 15000
+    setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
+    setter.restype = ctypes.c_int
+    setting = None if maximum is None else ctypes.byref(ctypes.c_int64(maximum))
+    error = ctypes.create_string_buffer(_SETTINGS_ERROR_CAPACITY)
+    if setter(setting, error, len(error)) != PF_SETTINGS_OK:
+        raise _request_invalid(
+            "error: --limit-ta-lookback: " + _c_text(error.value), "arguments")
+    try:
+        return create_strategy(lib, checked, *options)
+    finally:
+        setter(None, error, len(error))
+
+
 def _write_run_failure(failure):
     cause = getattr(failure, "cause", None)
     if cause is None:
         write_failure(str(failure), failure.code, failure.code_args)
+        if isinstance(failure, ChartBarsError) and failure.code_args.get("reason") == "io":
+            _write_diagnostic(f"run_json: {_no_surrogates(str(failure))}\n")
         return
     # This path has the fixed empty strategy_create_failed args and the
     # runtime's scalar series-limit cause; no engine message is parsed.
@@ -9689,6 +9925,35 @@ def _output_series_resources(sink, series):
 
 def _report_series_count(document):
     return len((document.get("outputs") or {}).get("series", ()))
+
+
+def _strategy_load_path(so_path: Path) -> str:
+    """When requested, verify the file before giving its path to the loader."""
+    expected = os.environ.get("PINEFORGE_STRATEGY_SO_SHA256")
+    if expected is None:
+        return str(so_path)
+    if re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None:
+        raise _request_invalid("error: PINEFORGE_STRATEGY_SO_SHA256 must be 64 hexadecimal digits",
+                               "arguments")
+    # A bare filename means a loader search, not the file in cwd. The caller
+    # keeps this path and its contents stable until the loader opens it.
+    path = Path(so_path).absolute()
+    digest = hashlib.sha256()
+    fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
+    try:
+        if not stat.S_ISREG(os.fstat(fd).st_mode):
+            raise OSError("SHA-256 verification requires a nonempty regular file")
+        chunk = os.read(fd, 64 * 1024)
+        if not chunk:
+            raise OSError("SHA-256 verification requires a nonempty regular file")
+        while chunk:
+            digest.update(chunk)
+            chunk = os.read(fd, 64 * 1024)
+    finally:
+        os.close(fd)
+    if digest.hexdigest() != expected.lower():
+        raise OSError("SHA-256 mismatch")
+    return str(path)
 
 
 if __name__ == "__main__":
