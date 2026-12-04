@@ -1520,10 +1520,11 @@ class DispatcherModuleTest(unittest.TestCase):
 
 
 class ReadmePairRuleTest(unittest.TestCase):
-    # SHA-256 of README.md lines 211-236: the "## Pairing and prereleases" section, from its heading to the
+    # SHA-256 of README.md lines 254-279: the "## Pairing and prereleases" section, from its heading to the
     # credentials line ending "no personal access tokens." (the pair rule). History: lines 196-225, then lines
     # 215-244 after the release-flow section grew by 19 lines; narrowed to lines 211-236 (the Status
-    # note left the section and four lines above it were removed). The prerelease spelling rule changed the
+    # note left the section and four lines above it were removed); lines 254-279 after the release-flow section
+    # gained the 43-line pre-tag source-set gate. The prerelease spelling rule changed the
     # prerelease bullet, which now names only the release-candidate form the publish workflow accepts; the other
     # rule text is unchanged.
     # A checkout in CI has no origin/main, so the rule is pinned by digest; a deliberate change of the rule changes
@@ -1532,8 +1533,8 @@ class ReadmePairRuleTest(unittest.TestCase):
 
     def test_pair_rule_section_matches_the_pinned_digest(self):
         lines = (REPO / "README.md").read_bytes().splitlines(keepends=True)
-        self.assertGreaterEqual(len(lines), 236)
-        self.assertEqual(hashlib.sha256(b"".join(lines[210:236])).hexdigest(), self.PAIR_RULE_SHA256)
+        self.assertGreaterEqual(len(lines), 279)
+        self.assertEqual(hashlib.sha256(b"".join(lines[253:279])).hexdigest(), self.PAIR_RULE_SHA256)
 
 
 if __name__ == "__main__":
