@@ -315,7 +315,7 @@ class ManifestTests(unittest.TestCase):
                     contract.payload(contract.canonical(obj))
 
     def test_hpo_cutoff_and_pep440_are_shared_with_pairing(self):
-        for v in ("1.5.9", "1.6.0-beta.1", "1.6.0-rc.1", "1.6.0"):
+        for v in ("1.5.9", "1.6.0-rc.0", "1.6.0-rc.1", "1.6.0"):
             event = contract.payload(contract.canonical(fixture_manifest(v)))
             if pair.hpo_pairing(pair.parse(v)):
                 self.assertEqual(event["versions"]["hpo"]["package_version"], pair.parse(v).pep440)
@@ -397,7 +397,7 @@ class PairPayloadTests(unittest.TestCase):
                          expected_pair_payload(raw, candidate_raw))
 
     def test_pair_payload_preserves_cutoff_and_prerelease_tag_spellings(self):
-        for release in ("1.5.9", "1.6.0-beta.1", "1.6.0-rc.1", "1.6.0"):
+        for release in ("1.5.9", "1.6.0-rc.0", "1.6.0-rc.1", "1.6.0"):
             with self.subTest(release=release):
                 manifest = fixture_manifest(release)
                 raw, candidate_raw = contract.canonical(manifest), contract.canonical(candidate(manifest))
@@ -2783,6 +2783,14 @@ class ImmutableAssetTests(unittest.TestCase):
         store.raw = None
         with patch.object(store, "request", side_effect=lambda *args, **kwargs: None), self.assertRaises(contract.Invalid):
             store.put({"id": 1}, "release-manifest.json", b"original\n")
+
+
+class BindingVersionTests(unittest.TestCase):
+    def test_binding_refuses_beta_release_version(self):
+        with self.assertRaisesRegex(
+                ValueError,
+                r"rejected version '1\.6\.0-beta\.1': expected X\.Y\.Z or X\.Y\.Z-rc\.N"):
+            fixture_manifest("1.6.0-beta.1")
 
 
 if __name__ == "__main__":
