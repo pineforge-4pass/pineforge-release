@@ -560,7 +560,7 @@ fields defined here.
 | `schema` | String, exactly `pineforge/consumer-receipt/v1`. |
 | `event_id` | Digest string, exactly the verified hub manifest's event ID from the release-ready/v1 payload. |
 | `consumer` | String: `offline`, `hosted`, `application`, `web`, `data`, or `license`; must match the hub's scoped target/policy. License implements the facts-only variant below. |
-| `release_version` | Bare canonical semver string `X.Y.Z` or `X.Y.Z-{alpha,beta,rc}.N`, exactly the hub event's version; no leading `v` or leading-zero integers. |
+| `release_version` | Exact hub event version: `X.Y.Z` or `X.Y.Z-rc.N`, no `v` or leading zeros. |
 | `attempt` | Integer identifying an automation attempt, increasing per consumer/target; use the coordinator's GitHub run ID, not `GITHUB_RUN_ATTEMPT` alone. |
 | `sequence` | Integer, strictly increasing for new snapshots within that attempt. It may restart at 1 for a larger attempt. |
 | `state` | One of the ten strings in the state table below. |

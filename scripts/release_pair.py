@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Release rules for the pineforge-release hub, run by the release workflows.
 
-Versions are `X.Y.Z` or `X.Y.Z-{alpha,beta,rc}.N` (a leading `v` is dropped):
+Versions are `X.Y.Z` or `X.Y.Z-rc.N` (a leading `v` is dropped):
 the semver subset with exactly one PEP 440 spelling, which the codegen's PyPI
 release uses (`1.0.0-rc.1` is `1.0.0rc1` on PyPI). Order is semver precedence,
 so `1.0.0-rc.1` < `1.0.0`; git's `--sort=v:refname` and `sort -V` get that
@@ -40,14 +40,10 @@ from typing import Iterable, List, Optional
 
 _VERSION_RE = re.compile(
     r"v?(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)"
-    r"(?:-(alpha|beta|rc)\.(0|[1-9][0-9]*))?"
+    r"(?:-(rc)\.(0|[1-9][0-9]*))?"
 )
-_PEP440_RE = re.compile(
-    r"(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)(?:(a|b|rc)(0|[1-9][0-9]*))?"
-)
-_PRE_RANK = {"alpha": 0, "beta": 1, "rc": 2}
-_PEP440_PRE = {"alpha": "a", "beta": "b", "rc": "rc"}
-_FROM_PEP440 = {"a": "alpha", "b": "beta", "rc": "rc"}
+# release_artifacts uses this mapping when normalizing a package's metadata.
+_PEP440_PRE = {"rc": "rc"}
 HPO_PAIRING_FROM = "1.6.0-rc.1"
 _COMPONENTS = ("engine", "codegen", "hpo")
 
@@ -62,14 +58,13 @@ class Version:
     major: int
     minor: int
     patch: int
-    pre: Optional[str] = None  # alpha | beta | rc
+    pre: Optional[str] = None  # rc for a release candidate
     pre_num: int = 0
 
     @property
     def _key(self) -> tuple:
         # A release outranks every prerelease of the same X.Y.Z.
-        tail = (1, 0, 0) if self.pre is None else (0, _PRE_RANK[self.pre], self.pre_num)
-        return (self.major, self.minor, self.patch) + tail
+        return (self.major, self.minor, self.patch, not self.prerelease, self.pre_num)
 
     def __lt__(self, other: "Version") -> bool:
         return self._key < other._key
@@ -96,7 +91,7 @@ def parse(text: str) -> Version:
     m = _VERSION_RE.fullmatch(text) if isinstance(text, str) else None
     if not m:
         raise ValueError(
-            f"rejected version {text!r}: expected X.Y.Z or X.Y.Z-{{alpha,beta,rc}}.N "
+            f"rejected version {text!r}: expected X.Y.Z or X.Y.Z-rc.N "
             "(for example 1.0.0-rc.1)")
     major, minor, patch, pre, pre_num = m.groups()
     return Version(int(major), int(minor), int(patch), pre, int(pre_num or 0))
@@ -104,11 +99,17 @@ def parse(text: str) -> Version:
 
 def parse_pep440(text: str) -> Version:
     """A PyPI version in the one PEP 440 spelling parse() maps to (1.0.0rc1)."""
-    m = _PEP440_RE.fullmatch(text) if isinstance(text, str) else None
-    if not m:
-        raise ValueError(f"not a X.Y.Z[a|b|rcN] PyPI version: {text!r}")
-    major, minor, patch, pre, pre_num = m.groups()
-    return Version(int(major), int(minor), int(patch), _FROM_PEP440.get(pre), int(pre_num or 0))
+    if isinstance(text, str):
+        core, rc, number = text.partition("rc")
+        bare = f"{core}-{rc}.{number}" if rc else core
+        try:
+            version = parse(bare)
+        except ValueError:
+            pass
+        else:
+            if version.pep440 == text:
+                return version
+    raise ValueError(f"rejected PyPI version {text!r}: expected X.Y.Z or X.Y.ZrcN")
 
 
 def hpo_version(version: str, *, to_semver: bool = False) -> str:
