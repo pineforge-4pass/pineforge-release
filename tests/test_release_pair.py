@@ -52,7 +52,7 @@ def check(release: str, engine: str, codegen: str, newest: str = "") -> subproce
 
 class VersionTest(unittest.TestCase):
     def test_prerelease_sorts_below_its_release(self):
-        ordered = ["0.1.25", "0.13.1", "1.0.0-alpha.1", "1.0.0-beta.1", "1.0.0-rc.1",
+        ordered = ["0.1.25", "0.13.1", "0.14.0", "1.0.0-rc.0", "1.0.0-rc.1",
                    "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.0.1-rc.1", "1.0.1", "1.1.0"]
         scrambled = ordered[1::2] + ordered[::-2]
         self.assertEqual(sorted(scrambled, key=rp.parse), ordered)
@@ -72,15 +72,20 @@ class VersionTest(unittest.TestCase):
 
     def test_pep440_spelling_for_pypi(self):
         self.assertEqual(rp.parse("1.0.0-rc.1").pep440, "1.0.0rc1")
-        self.assertEqual(rp.parse("1.0.0-beta.2").pep440, "1.0.0b2")
-        self.assertEqual(rp.parse("1.0.0-alpha.3").pep440, "1.0.0a3")
+        for semver, pypi in (("1.0.0-beta.2", "1.0.0b2"), ("1.0.0-alpha.3", "1.0.0a3")):
+            with self.subTest(version=semver):
+                with self.assertRaisesRegex(ValueError, r"expected X\.Y\.Z or X\.Y\.Z-rc\.N"):
+                    rp.parse(semver)
+            with self.subTest(version=pypi):
+                with self.assertRaisesRegex(ValueError, r"expected X\.Y\.Z or X\.Y\.ZrcN"):
+                    rp.parse_pep440(pypi)
         self.assertEqual(rp.parse("1.0.0").pep440, "1.0.0")
         self.assertEqual(rp.parse("0.10.4").pep440, "0.10.4")
 
     def test_hpo_spelling_mapping_in_both_directions(self):
         cases = (("1.6.0-rc.1", "1.6.0rc1"), ("1.6.0-rc.12", "1.6.0rc12"),
-                 ("1.6.0", "1.6.0"), ("1.6.0-alpha.1", "1.6.0a1"),
-                 ("1.6.0-beta.2", "1.6.0b2"))
+                 ("1.6.0", "1.6.0"), ("1.6.0-rc.0", "1.6.0rc0"),
+                 ("1.6.1-rc.2", "1.6.1rc2"))
         for semver, pep440 in cases:
             with self.subTest(semver=semver):
                 self.assertEqual(rp.hpo_version(semver), pep440)
@@ -398,8 +403,8 @@ class HpoPairingTest(unittest.TestCase):
 
     def test_named_cutoff_and_info_boundary(self):
         self.assertEqual(rp.HPO_PAIRING_FROM, "1.6.0-rc.1")
-        for version, required in (("1.5.9", False), ("1.6.0-alpha.1", False),
-                                  ("1.6.0-beta.1", False), ("1.6.0-rc.0", False), ("1.6.0-rc.1", True),
+        for version, required in (("1.5.9", False), ("1.5.9-rc.1", False), ("1.5.9-rc.2", False),
+                                  ("1.6.0-rc.0", False), ("1.6.0-rc.1", True),
                                   ("1.6.0", True), ("1.6.1-rc.1", True)):
             with self.subTest(version=version):
                 proc = run("info", version)
@@ -410,8 +415,8 @@ class HpoPairingTest(unittest.TestCase):
 
     def test_hpo_info_normalizes_each_allowed_event_spelling(self):
         for semver, pep440 in (("1.6.0-rc.1", "1.6.0rc1"), ("1.6.0-rc.12", "1.6.0rc12"),
-                               ("1.6.0", "1.6.0"), ("1.6.1-alpha.1", "1.6.1a1"),
-                               ("1.6.1-beta.1", "1.6.1b1")):
+                               ("1.6.0", "1.6.0"), ("1.6.1-rc.0", "1.6.1rc0"),
+                               ("1.6.1-rc.2", "1.6.1rc2")):
             for incoming in (semver, pep440, f"v{semver}", f"v{pep440}"):
                 with self.subTest(incoming=incoming):
                     proc = run("info", incoming, "--component=hpo")
@@ -422,8 +427,8 @@ class HpoPairingTest(unittest.TestCase):
     def test_existing_two_component_callers_below_cutoff_are_unchanged(self):
         for version, waiting, complete in (("1.5.0", "noop", "noop"),
                                             ("1.5.9", "wait", "bump"),
-                                            ("1.6.0-alpha.1", "wait", "bump"),
-                                            ("1.6.0-beta.1", "wait", "bump")):
+                                            ("1.5.9-rc.1", "wait", "bump"),
+                                            ("1.6.0-rc.0", "wait", "bump")):
             for component in self.COMPONENTS[:2]:
                 for published, expected in ((False, waiting), (True, complete)):
                     with self.subTest(version=version, component=component, published=published):
@@ -439,8 +444,8 @@ class HpoPairingTest(unittest.TestCase):
                         self.assertNotIn("hpo", old)
 
     def test_hpo_below_cutoff_is_refused_even_forced(self):
-        for version in ("0.13.2", "1.5.0", "1.5.9", "1.6.0-alpha.1",
-                        "1.6.0a1", "1.6.0-beta.1", "1.6.0b1", "1.6.0-rc.0", "1.6.0rc0"):
+        for version in ("0.13.2", "1.5.0", "1.5.9", "1.5.9-rc.1",
+                        "1.5.9rc1", "1.5.9-rc.2", "1.5.9rc2", "1.6.0-rc.0", "1.6.0rc0"):
             for force in (False, True):
                 with self.subTest(version=version, force=force):
                     with self.assertRaisesRegex(rp.RuleError, "hpo joins the pairing at " + re.escape(rp.HPO_PAIRING_FROM)):
@@ -494,8 +499,8 @@ class HpoPairingTest(unittest.TestCase):
 
     def test_hpo_event_spellings_have_the_same_semver_decisions(self):
         for semver, pep440 in (("1.6.0-rc.1", "1.6.0rc1"), ("1.6.0-rc.12", "1.6.0rc12"),
-                               ("1.6.0", "1.6.0"), ("1.6.1-alpha.1", "1.6.1a1"),
-                               ("1.6.1-beta.1", "1.6.1b1")):
+                               ("1.6.0", "1.6.0"), ("1.6.1-rc.0", "1.6.1rc0"),
+                               ("1.6.1-rc.2", "1.6.1rc2")):
             for published in ({}, {"engine": True, "codegen": True}):
                 expected = self.decision("hpo", semver, published=published)
                 for incoming in (pep440, f"v{pep440}", f"v{semver}"):
@@ -628,8 +633,8 @@ class CheckHpoTest(unittest.TestCase):
         cases = (("0.1.26", "0.13.1", "0.10.4", "true"),
                  ("1.5.0", "1.5.0", "1.5.0", "true"),
                  ("1.5.9", "1.5.9", "1.5.9", "true"),
-                 ("1.6.0-alpha.1", "1.6.0-alpha.1", "1.6.0-alpha.1", "false"),
-                 ("1.6.0-beta.1", "1.6.0-beta.1", "1.6.0-beta.1", "false"))
+                 ("1.5.9-rc.1", "1.5.9-rc.1", "1.5.9-rc.1", "false"),
+                 ("1.6.0-rc.0", "1.6.0-rc.0", "1.6.0-rc.0", "false"))
         for version, engine, codegen, moving in cases:
             with self.subTest(version=version):
                 old_call = rp.check(version, engine, codegen, f"v{version}")
@@ -638,7 +643,7 @@ class CheckHpoTest(unittest.TestCase):
                 self.assertEqual(old_call["moving"], moving)
 
     def test_hpo_is_ignored_without_parsing_below_cutoff(self):
-        for version in ("1.5.0", "1.5.9", "1.6.0-alpha.1", "1.6.0-beta.1"):
+        for version in ("1.5.0", "1.5.9", "1.5.9-rc.1", "1.6.0-rc.0"):
             for hpo in ("", "invalid", "1.6.99", "1.6.0\n1.6.1"):
                 with self.subTest(version=version, hpo=hpo):
                     expected = rp.check(version, version, version, newest_stable=f"v{version}")
@@ -683,6 +688,49 @@ class CheckHpoTest(unittest.TestCase):
                 self.assertEqual(missing.returncode, 1)
                 self.assertIn("hpo", missing.stderr)
                 self.assertEqual(missing.stdout, "")
+
+
+class ReleaseVersionFormsTest(unittest.TestCase):
+    CORE = "3.14.15"
+
+    def publish_tag_pattern(self):
+        workflow = (REPO / ".github/workflows/publish.yml").read_text(encoding="utf-8")
+        match = re.search(r'\[\[ "\$TAG" =~ (.+?) \]\]', workflow)
+        self.assertIsNotNone(match, "publish.yml must define a tag pattern")
+        return re.compile(match[1])
+
+    def test_alpha_and_beta_are_refused(self):
+        publish_tag = self.publish_tag_pattern()
+        for stage in ("alpha", "beta"):
+            version = f"{self.CORE}-{stage}.2"
+            tag = f"v{version}"
+            with self.subTest(version=version):
+                self.assertIsNone(publish_tag.fullmatch(tag))
+                for spelling in (version, tag):
+                    with self.assertRaisesRegex(ValueError, r"expected X\.Y\.Z or X\.Y\.Z-rc\.N"):
+                        rp.parse(spelling)
+
+    def test_version_forms_match_publish_tag_guard(self):
+        publish_tag = self.publish_tag_pattern()
+        cases = (
+            ("", True),
+            ("-rc.0", True),
+            ("-rc.12", True),
+            ("-rc12", False),
+            ("+build.2", False),
+            ("-preview.2", False),
+        )
+        for suffix, expected in cases:
+            version = self.CORE + suffix
+            tag = f"v{version}"
+            with self.subTest(tag=tag):
+                self.assertEqual(publish_tag.fullmatch(tag) is not None, expected)
+                if expected:
+                    self.assertEqual(str(rp.parse(version)), version)
+                    self.assertEqual(rp.parse(tag), rp.parse(version))
+                else:
+                    with self.assertRaises(ValueError):
+                        rp.parse(tag)
 
 
 if __name__ == "__main__":

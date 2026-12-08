@@ -1621,17 +1621,19 @@ class HpoWorkflowTest(unittest.TestCase):
     def test_hpo_payload_boundary_and_whole_value_allowlist(self):
         cutoff_note = f"hpo joins the pairing at {rp.HPO_PAIRING_FROM}"
         cases = (("1.5.9", "", "123", False, cutoff_note),
-                 ("1.6.0-alpha.1", "true", "123", False, cutoff_note),
-                 ("1.6.0a1", "true", "123", False, cutoff_note),
-                 ("1.6.0-beta.1", "true", "123", False, cutoff_note),
-                 ("1.6.0b1", "true", "123", False, cutoff_note),
+                 ("1.6.0-rc.0", "true", "123", False, cutoff_note),
+                 ("1.6.0rc0", "true", "123", False, cutoff_note),
+                 ("1.5.9-rc.1", "true", "123", False, cutoff_note),
+                 ("1.5.9rc1", "true", "123", False, cutoff_note),
                  ("1.6.0-rc.1", "true", "123", True, ""),
                  ("1.6.0rc1", "true", "123", True, ""),
                  ("v1.6.0rc1", "true", "123", True, ""),
                  ("v1.6.0-rc.12", "true", "123", True, ""),
                  ("1.6.0rc12", "true", "123", True, ""),
-                 ("1.6.1a1", "true", "123", True, ""),
-                 ("1.6.1b1", "true", "123", True, ""),
+                 ("1.6.1a1", "true", "123", False,
+                  "rejected version '1.6.1a1': expected X.Y.Z or X.Y.Z-rc.N"),
+                 ("1.6.1b1", "true", "123", False,
+                  "rejected version '1.6.1b1': expected X.Y.Z or X.Y.Z-rc.N"),
                  ("v1.6.0", "false", "123", True, ""),
                  ("1.6.1-rc.1", "true", "123", True, ""),
                  ("1.6.0", "", "", True, ""),
@@ -1665,14 +1667,18 @@ class HpoWorkflowTest(unittest.TestCase):
                 else:
                     self.assertIn(message, done.stdout + done.stderr)
                     self.assertEqual(out, {})
+                    if message.startswith("rejected version '"):
+                        self.assertEqual(done.returncode, 1)
 
-    def test_engine_codegen_payloads_keep_their_existing_version_rules(self):
-        cases = (("1.5.9", True), ("1.6.0-alpha.1", True), ("1.6.0-beta.1", True),
+    def test_engine_codegen_payloads_accept_only_stable_and_rc_versions(self):
+        cases = (("1.5.9", True),
+                 ("1.6.0-alpha.1", False, "expected X.Y.Z or X.Y.Z-rc.N"),
+                 ("1.6.0-beta.1", False, "expected X.Y.Z or X.Y.Z-rc.N"),
                  ("v1.6.0-rc.1", True), ("1.6.0", True), ("1.6.0rc1", False),
                  ("v1.6.0rc1", False), ("1.6.0a1", False), ("1.6.0b1", False),
                  ("1.6.0.rc1", False), ("1.6.0\n1.6.1", False))
         for component in self.COMPONENTS[:2]:
-            for version, accepted in cases:
+            for version, accepted, *diagnostics in cases:
                 with self.subTest(component=component, version=version), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     self.fixture(root)
@@ -1684,6 +1690,10 @@ class HpoWorkflowTest(unittest.TestCase):
                         self.assertEqual(out["version"], str(rp.parse(version)))
                     else:
                         self.assertEqual(out, {})
+                        for diagnostic in diagnostics:
+                            self.assertEqual(done.returncode, 1)
+                            self.assertIn(f"rejected version {version!r}: {diagnostic}",
+                                          done.stdout + done.stderr)
 
     def test_every_event_checks_prerelease_agreement_in_the_real_decision_step(self):
         for component in self.COMPONENTS:
@@ -1828,7 +1838,7 @@ class HpoWorkflowTest(unittest.TestCase):
 
     def test_landed_tag_publish_guards_at_the_cutoff(self):
         cases = (("1.5.0", None, True, ""), ("1.5.9", None, True, ""), ("1.5.9", "bad", True, ""),
-                 ("1.6.0-alpha.1", None, True, ""), ("1.6.0-beta.1", "bad", True, ""),
+                 ("1.5.9-rc.1", None, True, ""), ("1.6.0-rc.0", "bad", True, ""),
                  ("1.6.0-rc.1", None, False, ""), ("1.6.0-rc.1", "bad", False, ""),
                  ("1.6.0-rc.1", "1.6.0rc1", False, ""), ("1.6.0-rc.1", "1.6.0-rc.2", False, ""),
                  ("1.6.0-rc.1", "1.6.0-rc.1", True, "1.6.0-rc.1"),
@@ -1848,7 +1858,7 @@ class HpoWorkflowTest(unittest.TestCase):
                     self.assertIn("hpo", done.stdout + done.stderr)
 
     def test_real_publish_decision_selects_target_and_arguments_at_the_boundary(self):
-        cases = (("1.5.9", "", ()), ("1.6.0-alpha.1", "", ()), ("1.6.0-beta.1", "", ()),
+        cases = (("1.5.9", "", ()), ("1.5.9-rc.1", "", ()), ("1.6.0-rc.0", "", ()),
                  ("1.6.0-rc.1", "hpo", ("HPO_VERSION=1.6.0rc1",)),
                  ("1.6.0", "hpo", ("HPO_VERSION=1.6.0",)))
         for version, target, arguments in cases:
@@ -1875,7 +1885,7 @@ class HpoWorkflowTest(unittest.TestCase):
             for invalid in ("bad", "sha512:" + digest, digest + "\n", digest + "\n" + digest):
                 with self.subTest(version=version, invalid=invalid), self.assertRaises(rp.RuleError):
                     rp.check(version, version, version, hpo=version, hpo_wheel_digest=invalid)
-        for version in ("1.5.9", "1.6.0-alpha.1", "1.6.0-beta.1"):
+        for version in ("1.5.9", "1.5.9-rc.1", "1.6.0-rc.0"):
             with self.subTest(version=version):
                 result = rp.check(version, version, version, hpo="ignored", hpo_wheel_digest="ignored")
                 self.assertNotIn("target", result)
