@@ -1154,7 +1154,7 @@ class SourceMirrorWorkflowTest(unittest.TestCase):
         self.assertEqual(mints, [{
             "name": "Mint producer asset read token",
             "id": "asset_token",
-            "uses": "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510",
+            "uses": "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc",
             "with": {
                 "app-id": "${{ secrets.PINEFORGE_APP_ID }}",
                 "private-key": "${{ secrets.PINEFORGE_APP_PRIVATE_KEY }}",
@@ -2058,7 +2058,7 @@ class NotifyConsumersTest(unittest.TestCase):
         mints = [step for step in job["steps"] if "create-github-app-token@" in step.get("uses", "")]
         self.assertEqual(len(mints), 1)
         self.assertEqual(mints[0]["uses"],
-                         "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510")
+                         "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc")
         self.assertEqual(mints[0]["with"], {
             "app-id": "${{ secrets.PINEFORGE_APP_ID }}",
             "private-key": "${{ secrets.PINEFORGE_APP_PRIVATE_KEY }}",
@@ -2548,7 +2548,7 @@ class RedeliverWorkflowTest(unittest.TestCase):
         self.assertEqual(len([step for step in steps if "uses" in step]), 2)
         actions = {step["uses"]: step for step in steps if "uses" in step}
         checkout = "actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1"
-        mint = "actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510"
+        mint = "actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc"
         self.assertEqual(set(actions), {checkout, mint})
         self.assertEqual(actions[checkout]["with"], {"ref": "main", "persist-credentials": "false"})
         self.assertEqual(actions[mint]["with"], {

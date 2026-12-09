@@ -518,7 +518,7 @@ class DescriptionWorkflows(unittest.TestCase):
         self.assertIn("github.ref_protected", text)
         self.assertIn("vars.FACTS_DESCRIPTIONS_APPLY_ENABLED == 'true'", text)
         self.assertIn("env.DRY_RUN == 'false'", text)
-        self.assertIn("actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510", text)
+        self.assertIn("actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc", text)
         self.assertIn("secrets.DESCRIPTIONS_APP_ID", text)
         self.assertIn("secrets.DESCRIPTIONS_APP_PRIVATE_KEY", text)
         self.assertNotIn("PINEFORGE_APP_", text)
