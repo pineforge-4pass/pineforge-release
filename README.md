@@ -376,6 +376,8 @@ Set-20 mirrors 72 source/version pairs at `v1.4.0` with `set-20.SOURCES.list`
 (set-id `8932a268ceda3a75586c758b40a742b91c78d488d5276383105d20499ec8e672`).
 Set-21 mirrors 72 source/version pairs at `v1.4.0` with `set-21.SOURCES.list`
 (set-id `c7406b891d3bc0a676d6ddb042931c6d444beaf9e919f382e581060a9a814ae4`).
+Set-22 mirrors 72 source/version pairs at `v1.4.0` with `set-22.SOURCES.list`
+(set-id `515ff97c38230d1d83788df56bfbe1bb8fb2b9f39c09b155bacb1533b39610c9`).
 The six toolchain pins map to `gcc-defaults` 1.220, `gcc-14` 14.2.0-19,
 `binutils` 2.44-3, `eigen3` 3.4.0-5, `cmake` 3.31.6-2 and `make-dfsg` 4.4.1-2.
 CMake and make remain build-only; the final inventories determine the complete
