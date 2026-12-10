@@ -1,34 +1,34 @@
 {
   "schema": "pineforge/facts/v1",
   "scoreboard": {
-    "source": "Registry baseline pineforge-parity-baseline-20261209-codegen-fbb0c3dd; digest-verified snapshot 0af16b2d5a9668d80b58fe7f0aaf104aee609bf338336bba6872cd29e1290180; private evidence sha256:701ae16d22a5d4abaed2cfeb804284b06383fb52ac00aa561df6da1fc78e727f.",
+    "source": "Registry baseline pineforge-parity-baseline-20261210-release-tag-8bf03e2e; digest-verified snapshot 8bf03e2ebc7f6160929b7deaddc507b22453fc0126294aed2370d42017298d8f; private evidence sha256:6be07d476482dcc6d9845b04329324f2e2d5bcc5f7368884f92bc02613177b2c.",
     "provenance": {
-      "baselineId": "pineforge-parity-baseline-20261209-codegen-fbb0c3dd",
-      "snapshotSha256": "0af16b2d5a9668d80b58fe7f0aaf104aee609bf338336bba6872cd29e1290180",
+      "baselineId": "pineforge-parity-baseline-20261210-release-tag-8bf03e2e",
+      "snapshotSha256": "8bf03e2ebc7f6160929b7deaddc507b22453fc0126294aed2370d42017298d8f",
       "populationSha256": "d8ffade6f90009a38c1478deca9a6555b07133ce019776f547332623dd3d4f98",
-      "engineCommit": "7e9c63a546b64aa37d3bb4359f4b5365e3bd7899",
-      "codegenCommit": "fbb0c3ddfcf8b7cdda8c228a233e1752e314a47c",
-      "promotionDate": "2026-12-09T11:17:37.000Z",
-      "privateEvidenceSha256": "701ae16d22a5d4abaed2cfeb804284b06383fb52ac00aa561df6da1fc78e727f"
+      "engineCommit": "3c492b1139e4f709e3f23d7ad69842650038997f",
+      "codegenCommit": "b6561907b8481c77caa15677ed89f4e5d6c1ef51",
+      "promotionDate": "2026-12-10T01:53:12.114Z",
+      "privateEvidenceSha256": "6be07d476482dcc6d9845b04329324f2e2d5bcc5f7368884f92bc02613177b2c"
     },
-    "id": "pineforge-parity-baseline-20261209-codegen-fbb0c3dd",
-    "date": "2026-12-09",
-    "engineCommit": "7e9c63a546b64aa37d3bb4359f4b5365e3bd7899",
-    "codegenCommit": "fbb0c3ddfcf8b7cdda8c228a233e1752e314a47c",
-    "snapshotSha256": "0af16b2d5a9668d80b58fe7f0aaf104aee609bf338336bba6872cd29e1290180",
+    "id": "pineforge-parity-baseline-20261210-release-tag-8bf03e2e",
+    "date": "2026-12-10",
+    "engineCommit": "3c492b1139e4f709e3f23d7ad69842650038997f",
+    "codegenCommit": "b6561907b8481c77caa15677ed89f4e5d6c1ef51",
+    "snapshotSha256": "8bf03e2ebc7f6160929b7deaddc507b22453fc0126294aed2370d42017298d8f",
     "populationSha256": "d8ffade6f90009a38c1478deca9a6555b07133ce019776f547332623dd3d4f98",
     "population": 10956,
     "anomaliesExcluded": 18,
     "graded": 10938,
-    "excellent": 10922,
-    "strong": 10,
-    "belowStrong": 6,
+    "excellent": 10927,
+    "strong": 7,
+    "belowStrong": 4,
     "engineErrors": 0,
     "tiers": {
-      "excellent": 10922,
-      "strong": 10,
-      "moderate": 1,
-      "weak": 5,
+      "excellent": 10927,
+      "strong": 7,
+      "moderate": 0,
+      "weak": 4,
       "minimal": 0,
       "no-trades": 0
     },
@@ -50,23 +50,23 @@
       },
       "closed": {
         "graded": 10630,
-        "excellent": 10614,
-        "strong": 10,
-        "belowStrong": 6,
+        "excellent": 10619,
+        "strong": 7,
+        "belowStrong": 4,
         "engineErrors": 0,
         "tiers": {
-          "excellent": 10614,
-          "strong": 10,
-          "moderate": 1,
-          "weak": 5,
+          "excellent": 10619,
+          "strong": 7,
+          "moderate": 0,
+          "weak": 4,
           "minimal": 0,
           "no-trades": 0
         }
       }
     },
-    "excellentPct": 99.85,
-    "strongPct": 0.09,
-    "excellentOrStrongPct": 99.95,
+    "excellentPct": 99.9,
+    "strongPct": 0.06,
+    "excellentOrStrongPct": 99.96,
     "markets": 11,
     "timeframes": 2,
     "lanes": 22,
@@ -182,15 +182,15 @@
       "corpusProbes": 0,
       "closedProbes": 7843,
       "graded": 7843,
-      "excellent": 7828,
-      "strong": 9,
-      "belowStrong": 6,
+      "excellent": 7833,
+      "strong": 6,
+      "belowStrong": 4,
       "engineErrors": 0,
       "tiers": {
-        "excellent": 7828,
-        "strong": 9,
-        "moderate": 1,
-        "weak": 5,
+        "excellent": 7833,
+        "strong": 6,
+        "moderate": 0,
+        "weak": 4,
         "minimal": 0,
         "no-trades": 0
       },
@@ -199,15 +199,15 @@
           "timeframe": "15",
           "lanes": 9,
           "graded": 5186,
-          "excellent": 5171,
-          "strong": 9,
-          "belowStrong": 6,
+          "excellent": 5176,
+          "strong": 6,
+          "belowStrong": 4,
           "engineErrors": 0,
           "tiers": {
-            "excellent": 5171,
-            "strong": 9,
-            "moderate": 1,
-            "weak": 5,
+            "excellent": 5176,
+            "strong": 6,
+            "moderate": 0,
+            "weak": 4,
             "minimal": 0,
             "no-trades": 0
           }
@@ -4692,6 +4692,241 @@
                 "strong": 3,
                 "moderate": 2,
                 "weak": 2,
+                "minimal": 0,
+                "no-trades": 0
+              }
+            }
+          ]
+        }
+      }
+    },
+    "1.16.0": {
+      "source": "https://github.com/pineforge-4pass/pineforge-engine/blob/v1.16.0/README.md#validation-scoreboard",
+      "scoreboard": {
+        "source": "Registry baseline pineforge-parity-baseline-20261210-release-tag-8bf03e2e; digest-verified snapshot 8bf03e2ebc7f6160929b7deaddc507b22453fc0126294aed2370d42017298d8f; private evidence sha256:c3ead0083dd080e6ebc27bda684e59b3e82d8bcb594bb489c0e4c4e5995692a5.",
+        "provenance": {
+          "baselineId": "pineforge-parity-baseline-20261210-release-tag-8bf03e2e",
+          "snapshotSha256": "8bf03e2ebc7f6160929b7deaddc507b22453fc0126294aed2370d42017298d8f",
+          "populationSha256": "d8ffade6f90009a38c1478deca9a6555b07133ce019776f547332623dd3d4f98",
+          "engineCommit": "3c492b1139e4f709e3f23d7ad69842650038997f",
+          "codegenCommit": "b6561907b8481c77caa15677ed89f4e5d6c1ef51",
+          "promotionDate": "2026-12-10T01:53:12.114Z",
+          "privateEvidenceSha256": "c3ead0083dd080e6ebc27bda684e59b3e82d8bcb594bb489c0e4c4e5995692a5"
+        },
+        "id": "pineforge-parity-baseline-20261210-release-tag-8bf03e2e",
+        "date": "2026-12-10",
+        "engineCommit": "3c492b1139e4f709e3f23d7ad69842650038997f",
+        "codegenCommit": "b6561907b8481c77caa15677ed89f4e5d6c1ef51",
+        "snapshotSha256": "8bf03e2ebc7f6160929b7deaddc507b22453fc0126294aed2370d42017298d8f",
+        "populationSha256": "d8ffade6f90009a38c1478deca9a6555b07133ce019776f547332623dd3d4f98",
+        "population": 10956,
+        "anomaliesExcluded": 18,
+        "graded": 10938,
+        "excellent": 10927,
+        "strong": 7,
+        "belowStrong": 4,
+        "engineErrors": 0,
+        "tiers": {
+          "excellent": 10927,
+          "strong": 7,
+          "moderate": 0,
+          "weak": 4,
+          "minimal": 0,
+          "no-trades": 0
+        },
+        "scopes": {
+          "corpus": {
+            "graded": 308,
+            "excellent": 308,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 308,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          "closed": {
+            "graded": 10630,
+            "excellent": 10619,
+            "strong": 7,
+            "belowStrong": 4,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 10619,
+              "strong": 7,
+              "moderate": 0,
+              "weak": 4,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          }
+        },
+        "excellentPct": 99.9,
+        "strongPct": 0.06,
+        "excellentOrStrongPct": 99.96,
+        "markets": 11,
+        "timeframes": 2,
+        "lanes": 22,
+        "corpusProbes": 308,
+        "closedProbes": 10630,
+        "hardLane": {
+          "symbol": "BINANCE:ETHUSDT.P",
+          "timeframe": "15",
+          "hardProbes": 1134,
+          "corpusProbes": 308,
+          "closedProbes": 826,
+          "graded": 1134,
+          "excellent": 1134,
+          "strong": 0,
+          "belowStrong": 0,
+          "engineErrors": 0,
+          "tiers": {
+            "excellent": 1134,
+            "strong": 0,
+            "moderate": 0,
+            "weak": 0,
+            "minimal": 0,
+            "no-trades": 0
+          }
+        },
+        "pairs": [
+          {
+            "symbol": "BINANCE:ETHUSDT.P",
+            "timeframe": "15",
+            "hardProbes": 1134,
+            "corpusProbes": 308,
+            "closedProbes": 826,
+            "graded": 1134,
+            "excellent": 1134,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 1134,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:BTCUSDT",
+            "timeframe": "15",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 799,
+            "graded": 799,
+            "excellent": 799,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 799,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:BTCUSDT",
+            "timeframe": "1D",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 569,
+            "graded": 569,
+            "excellent": 569,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 569,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:ETHUSDT.P",
+            "timeframe": "1D",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 593,
+            "graded": 593,
+            "excellent": 592,
+            "strong": 1,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 592,
+              "strong": 1,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          }
+        ],
+        "otherMarkets": {
+          "lanes": 18,
+          "markets": 9,
+          "additionalTimeframes": 0,
+          "hardProbes": 0,
+          "corpusProbes": 0,
+          "closedProbes": 7843,
+          "graded": 7843,
+          "excellent": 7833,
+          "strong": 6,
+          "belowStrong": 4,
+          "engineErrors": 0,
+          "tiers": {
+            "excellent": 7833,
+            "strong": 6,
+            "moderate": 0,
+            "weak": 4,
+            "minimal": 0,
+            "no-trades": 0
+          },
+          "timeframes": [
+            {
+              "timeframe": "15",
+              "lanes": 9,
+              "graded": 5186,
+              "excellent": 5176,
+              "strong": 6,
+              "belowStrong": 4,
+              "engineErrors": 0,
+              "tiers": {
+                "excellent": 5176,
+                "strong": 6,
+                "moderate": 0,
+                "weak": 4,
+                "minimal": 0,
+                "no-trades": 0
+              }
+            },
+            {
+              "timeframe": "1D",
+              "lanes": 9,
+              "graded": 2657,
+              "excellent": 2657,
+              "strong": 0,
+              "belowStrong": 0,
+              "engineErrors": 0,
+              "tiers": {
+                "excellent": 2657,
+                "strong": 0,
+                "moderate": 0,
+                "weak": 0,
                 "minimal": 0,
                 "no-trades": 0
               }
