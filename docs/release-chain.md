@@ -1489,8 +1489,8 @@ and every non-verified snapshot with non-null `e2e` are refused as listed above
 when they reach validation. This covers `pending`, `pr_open`, `testing`, `ready`,
 `merged`, `deploying`, `failed`, `superseded`, and `skipped_by_policy`, rather
 than only `verified`. In a sweep (the scheduled sweep and a manual `--run-id 0`
-sweep), each refusal is reported with a `::warning::` line and one incident issue per role
-(`Release chain: receipt artifacts skipped (hosted)`) and skipped, and the sweep
+sweep), each refusal gets a `::warning::` line in the job log and opens no issue.
+The sweep skips the refused artifact and
 continues with the remaining artifacts. One that the hub already stored with the
 same `(attempt, sequence)`, canonical-evidence digest and reporting run ID is
 not validated again, including when a newer receipt is also stored. A collection
@@ -1501,18 +1501,18 @@ The stored public form is recorded on the hub release as
 `consumer-hosted-<attempt>-<sequence>.json`, where `attempt` is the receipt's
 automation attempt and `sequence` its snapshot sequence.
 
-**KNOWN NOISE until follow-up B.** The reported 30-minute
-`Release chain: receipt failed` reopening caused by retained old-policy artifacts
-is KNOWN NOISE until the collector skips old-policy artifacts using an EXPLICIT
-policy-version marker. That marker is not implemented. This base's sweep already
-isolates validation refusals and continues with the per-role
-`Release chain: receipt artifacts skipped (hosted)` issue, so these refusals
-alone no longer cause the earlier sweep-wide failure. Request errors and `Pending`
-still abort the sweep. Callbacks still fail closed.
-Keep the warnings and issue reopening visible; preserve the old artifacts.
+**Retained artifacts until follow-up B.** The collector has no explicit
+policy-version marker yet, so each 30-minute sweep can encounter the same
+old-policy artifacts. Each refusal produces a `::warning::` line in the job
+log without opening or reopening an issue. Preserve the old artifacts.
 
-**Collector skip rules.** In a sweep, a bad or old-shape artifact is reported
-with a `::warning::` line and one stable incident issue per role, then skipped.
+In a sweep, a transport failure while collecting a run gets three tries with
+waits of 5 and 15 seconds. If all fail, `collect` fails and names the run.
+Other request errors and `Pending` still abort the sweep. A callback fails
+closed without a retry; the next sweep collects the run.
+
+**Collector skip rules.** The sweep skips a bad or old-shape artifact and logs
+a `::warning::` line in the job log without opening or reopening an issue.
 This includes encrypted ZIP entries, unsupported compression and corrupt
 compressed data, JSON `null` and other non-object receipt documents. The sweep
 omits validation of a product artifact only when the hub retains its own
@@ -1524,15 +1524,16 @@ matching retained evidence, without rewriting the newer receipt. Equal evidence
 from a different reporting run is validated and refused as receipt identity
 reuse, including when a newer receipt is also stored. Facts-only artifacts are
 still validated. A callback names one run and still fails closed. Non-404 HTTP
-errors (including authentication, rate limits and server failures), transport
-errors from the real client and `OSError` stay fatal. `Pending` (including a
-404, an unknown release or an unavailable artifact) aborts the sweep before any
-later receipt can advance against the missing earlier state. On retry the
-earlier receipt is processed first, so terminal-state and state-regression
-checks still apply to the later receipt. The incident issue lists at most 50 runs
-and a count of any additional skipped runs, reasons are reduced to a fixed safe
-character set, and the issue is not closed automatically when the artifacts
-expire.
+errors (including authentication, rate limits and server failures) and
+unhandled `OSError` exceptions stay fatal on the first attempt. A transport
+failure is fatal at once in a callback, and in a sweep after the three tries
+above. `Pending` (including a 404, an unknown
+release or an unavailable artifact) aborts the sweep before any later receipt
+can advance against the missing earlier state. The next sweep processes the
+earlier receipt first, so terminal-state and state-regression checks still
+apply to the later receipt. Each skipped run gets its own `::warning::` line
+in the job log. The reason uses a fixed safe character set. Skips no longer
+reopen an issue.
 
 After processing all candidates and reporting skips, the sweep checks the
 required product targets for its role. A published, manifest-backed release

@@ -15,11 +15,12 @@ import io
 import os
 import re
 import sys
+import time
 import zipfile
 import zlib
 from pathlib import Path
 
-from release_artifacts import Client, RequestError
+from release_artifacts import Client, RequestError, TransportError
 from release_contract import (ASSET, COMMIT, HUB, RECEIPT_ROLES, ROLES, SHA, Invalid, Pending,
                               canonical, decode, keys, match, payload, positive,
                               require, sha256, version)
@@ -33,6 +34,8 @@ PRODUCT_SCHEMA = "pineforge/consumer-receipt/v1"
 FACTS_SCHEMA = "pineforge/facts-consumer-receipt/v1"
 COMMON_FIELDS = {"schema", "consumer", "attempt", "sequence", "state", "timestamp",
                  "pr", "ci", "e2e", "deploy", "preview", "deployed", "previous"}
+COLLECT_TRIES = 3
+COLLECT_RETRY_WAITS = (5, 15)
 
 # TEMPORARY first-adopter previous. Remove together with pineforge-data's BOOTSTRAP_PACKAGE exemption
 # (scripts/release_chain/publishing.py), only after data 0.3.1 is verified AND every retained
@@ -1162,7 +1165,7 @@ def require_product_receipts(store, role):
     require(not missing, f"required consumer receipt missing: role={role} releases=" + ",".join(missing))
 
 
-def collect(client, hub_client, store, role, run_id=0):
+def collect(client, hub_client, store, role, run_id=0, *, sleep=time.sleep):
     # DELIVERY_ONLY roles have no consumer policy or evidence workflow to poll.
     require(role in RECEIPT_ROLES, "unexpected receipt role")
     target = os.environ.get("TARGET_REPOSITORY", "")
@@ -1269,31 +1272,33 @@ def collect(client, hub_client, store, role, run_id=0):
                 # Keep the sweep's only receipt write last, after every other fallible step.
                 store.put(row, name, receipt_raw)
 
-    skipped = []
+    def collect_with_retry(run):
+        for attempt in range(COLLECT_TRIES):
+            try:
+                return collect_run(run)
+            except TransportError:
+                if attempt == COLLECT_TRIES - 1:
+                    raise RequestError(
+                        f"artifact transport failed for run {run['id']} after {COLLECT_TRIES} tries"
+                    ) from None
+                sleep(COLLECT_RETRY_WAITS[attempt])
+
     for run in sorted(runs, key=lambda row: row["id"]):
         if run_id:
             # Callbacks retain their fail-closed behavior outside the sweep handler.
             collect_run(run)
         else:
             try:
-                collect_run(run)
+                collect_with_retry(run)
             except (RequestError, Pending):
                 # Missing prerequisites and request failures must not let a
                 # later receipt advance against incomplete state history.
                 raise
             except (Invalid, ValueError, KeyError, TypeError, zipfile.BadZipFile) as error:
-                # The text can carry consumer-controlled bytes: no markup, mention, marker or line break reaches an issue.
+                # Keep consumer-controlled reason text on a single warning line.
                 safe_characters = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789 _.,;()'=-"
                 reason = "".join(char if char in safe_characters else "?" for char in str(error))[:200]
-                skipped.append((run["id"], reason))
                 print(f"::warning::receipt artifact skipped: role={role} run={run['id']}: {reason}", file=sys.stderr)
-    if skipped:
-        skipped_lines = [f"run={candidate_id}: {reason}" for candidate_id, reason in sorted(skipped)[:50]]
-        if len(skipped) > 50:
-            skipped_lines.append(f"and {len(skipped) - 50} more skipped")
-        report_issue(hub_client, "receipt-skipped-" + role,
-                     f"Release chain: receipt artifacts skipped ({role})",
-                     "\n".join(skipped_lines))
     if not run_id:
         require_product_receipts(store, role)
 

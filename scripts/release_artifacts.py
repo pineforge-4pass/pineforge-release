@@ -34,6 +34,10 @@ class RequestError(Invalid):
     """HTTP/transport failure, never a skippable malformed artifact."""
 
 
+class TransportError(RequestError):
+    """No HTTP answer due to a connection, timeout or socket failure."""
+
+
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
     def redirect_request(self, request, fp, code, msg, headers, new_url):
         redirected = super().redirect_request(request, fp, code, msg, headers, new_url)
@@ -74,7 +78,7 @@ class Client:
                 raise Pending("published artifact unavailable") from None
             raise RequestError(f"artifact request failed (HTTP {error.code})") from None
         except (urllib.error.URLError, TimeoutError, OSError):
-            raise RequestError("artifact transport failed") from None
+            raise TransportError("artifact transport failed") from None
 
     def api(self, route, *, method="GET", data=None):
         return decode(self.request("https://api.github.com/" + route, method=method, data=data, github=True) or b"null")
