@@ -13,6 +13,7 @@ import unittest
 import urllib.error
 import zipfile
 from contextlib import redirect_stderr
+from inspect import signature
 from pathlib import Path
 from unittest.mock import Mock, patch
 
@@ -161,11 +162,18 @@ class ReceiptCollectSweepTests(unittest.TestCase):
             with self.assertRaises(contract.Invalid):
                 pipeline.load_receipt_exclusions(path)
 
-    def collect(self, client, store=None, role="hosted", run_id=0):
+    def collect(self, client, store=None, role="hosted", run_id=0, *, sleep=None):
         policy = POLICY if role == "hosted" else history.POLICY
+        # On the test-only commit, reach the transport error before the sleep hook exists.
+        kwargs = {"sleep": sleep} if sleep is not None and "sleep" in signature(receipts.collect).parameters else {}
         with patch.dict(os.environ, {"TARGET_REPOSITORY": "fixture",
                                      "RELEASE_RECEIPT_POLICY": json.dumps({role: policy})}):
-            return receipts.collect(client, client, client.store if store is None else store, role, run_id)
+            return receipts.collect(client, client, client.store if store is None else store, role, run_id, **kwargs)
+
+    def collect_with_archive_opener(self, fixture, opener, *, sleep, run_id=0):
+        with patch.object(fixture, "request", binding.artifacts.Client(token="").request), \
+                patch("urllib.request.build_opener", return_value=opener):
+            return self.collect(fixture, run_id=run_id, sleep=sleep)
 
     def collect_from_workflow(self, client, workflow=None):
         """Run the checked-in collect command with its configured-role env wiring.
@@ -197,15 +205,12 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                     patch.object(receipts, "Store", return_value=client.store):
                 return receipts.main()
 
-    def assert_skipped(self, run_id, reason, client, role="hosted"):
+    def assert_skipped(self, run_id, reason, role="hosted"):
         self.assertEqual(
             self.output.getvalue(),
             f"::warning::receipt artifact skipped: role={role} run={run_id}: {reason}\n",
         )
-        self.report.assert_called_once_with(
-            client, "receipt-skipped-" + role,
-            f"Release chain: receipt artifacts skipped ({role})", f"run={run_id}: {reason}",
-        )
+        self.report.assert_not_called()
 
     def assert_validated(self, client):
         for route in (f"repos/{REPO}/pulls/9",
@@ -220,13 +225,20 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertIsNone(self.collect(fixture))
         self.assertEqual(fixture.written_names(), ["consumer-hosted-90-8.json", "consumer-hosted-90-9.json"])
         self.assertNotIn((fixture.row["tag_name"], "consumer-hosted-90-7.json"), fixture.store.assets)
-        self.assert_skipped(90, reason, fixture)
+        self.assert_skipped(90, reason)
 
     def test_sweep_skips_one_invalid_artifact_among_valid_ones_and_names_it(self):
         f = SweepFixture((90, 91, 92))
         f.documents[90] = f.old_shape
         f.seal(90)
         self.assert_bad_first_continues(f, INVENTORY_ERROR)
+
+    def test_sweep_warns_without_reporting_an_issue_for_a_skipped_artifact(self):
+        f = SweepFixture((90, 91))
+        f.artifact_by_run[90]["digest"] = "sha256:" + "0" * 64
+        self.assertIsNone(self.collect(f))
+        self.assertEqual(f.written_names(), ["consumer-hosted-90-8.json"])
+        self.assert_skipped(90, "receipt archive digest differs")
 
     def test_cli_fails_after_reporting_an_invalid_required_hosted_receipt(self):
         f = SweepFixture((90,))
@@ -245,10 +257,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
             "::error::consumer evidence invalid or unavailable; no verified state recorded: "
             "required consumer receipt missing: role=hosted releases=v1.6.0\n"
         ))
-        self.report.assert_called_once_with(
-            f, "receipt-skipped-hosted", "Release chain: receipt artifacts skipped (hosted)",
-            f"run=90: {INVENTORY_ERROR}",
-        )
+        self.report.assert_not_called()
         status = binding.pipeline.aggregate(f.store, f.row, f.event, enabled=("hosted",))
         self.assertEqual(status["consumers"], {"hosted": "pending"})
         self.assertFalse(status["complete"])
@@ -411,13 +420,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                     self.assertEqual(self.output.getvalue(), warning + (
                         "::error::consumer evidence invalid or unavailable; no verified state recorded: "
                         "required consumer receipt missing: role=hosted releases=v1.6.0\n"))
-                    if corrupt:
-                        self.report.assert_called_once_with(
-                            f, "receipt-skipped-hosted", "Release chain: receipt artifacts skipped (hosted)",
-                            f"run=90: {INVENTORY_ERROR}",
-                        )
-                    else:
-                        self.report.assert_not_called()
+                    self.report.assert_not_called()
                     # A stored, event-bound receipt satisfies the same configured target.
                     f.documents[90] = valid_document
                     f.retain()
@@ -472,7 +475,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertIsNone(self.collect(f))
         self.assertEqual(f.store.assets, assets)
         self.assertEqual(f.written_names(), [])
-        self.assert_skipped(90, INVENTORY_ERROR, f)
+        self.assert_skipped(90, INVENTORY_ERROR)
 
     def test_a_valid_pending_receipt_satisfies_collection_but_not_completion(self):
         f = SweepFixture()
@@ -688,7 +691,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertEqual(f.written_names(), ["consumer-hosted-90-8.json"])
         self.assertNotIn((f.row["tag_name"], "consumer-hosted-90-7.json"), f.store.assets)
         self.assert_validated(f)
-        self.assert_skipped(90, "receipt document must be an object", f)
+        self.assert_skipped(90, "receipt document must be an object")
 
     def test_callback_rejects_a_null_document_as_invalid_evidence(self):
         f = SweepFixture((90, 91))
@@ -735,7 +738,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                 with patch.object(receipts, "validate_receipt", side_effect=error):
                     self.assertIsNone(self.collect(f))
                 self.assertEqual(f.written_names(), [])
-                self.assert_skipped(90, (expected + safe_suffix + "x" * 300)[:200], f)
+                self.assert_skipped(90, (expected + safe_suffix + "x" * 300)[:200])
 
     def test_sweep_skips_a_non_object_receipt(self):
         f = SweepFixture((90, 91, 92))
@@ -757,7 +760,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                     self.collect(f)
                     self.assertEqual(f.written_names(), [])
                     self.assertEqual(f.routes, f.discovery_routes())
-                    self.assert_skipped(90, "expected positive integer", f)
+                    self.assert_skipped(90, "expected positive integer")
 
     def test_oserror_during_a_sweep_stays_fatal(self):
         f = SweepFixture((90, 91, 92))
@@ -769,16 +772,80 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertEqual(self.output.getvalue(), "")
         self.report.assert_not_called()
 
-    def test_real_client_http_and_transport_errors_abort_the_sweep(self):
+    def test_sweep_retries_artifact_transport_then_stores_the_receipt(self):
+        clean = SweepFixture()
+        self.collect(clean)
+        f = SweepFixture()
+        url = f.archive_url(90)
+        opener = Mock()
+        waits = []
+        with io.BytesIO(f.archives[url]) as archive:
+            opener.open.side_effect = [
+                urllib.error.URLError("connection lost"),
+                urllib.error.URLError("connection lost"),
+                archive,
+            ]
+            self.collect_with_archive_opener(f, opener, sleep=waits.append)
+
+        name = "consumer-hosted-90-7.json"
+        self.assertEqual(f.written_names(), [name])
+        self.assertEqual(f.store.assets[(f.row["tag_name"], name)],
+                         clean.store.assets[(clean.row["tag_name"], name)])
+        self.assertEqual([opened.args[0].full_url for opened in opener.open.call_args_list], [url] * 3)
+        self.assertEqual(waits, [5, 15])
+
+    def test_collect_exhausted_artifact_transport_retries_name_the_run(self):
+        for run_id, opens, expected_waits in ((0, 3, [5, 15]), (90, 1, [])):
+            with self.subTest(run_id=run_id):
+                f = SweepFixture((90, 91))
+                url = f.archive_url(90)
+                opener = Mock()
+                opener.open.side_effect = [
+                    urllib.error.URLError("connection lost"),
+                    TimeoutError("timed out"),
+                    OSError("connection lost"),
+                ]
+                waits = []
+                with self.assertRaises(binding.artifacts.RequestError) as caught:
+                    self.collect_with_archive_opener(f, opener, sleep=waits.append, run_id=run_id)
+                if not run_id:
+                    self.assertRegex(str(caught.exception), r"\brun 90\b")
+                self.assertEqual([opened.args[0].full_url for opened in opener.open.call_args_list], [url] * opens)
+                for opened in opener.open.call_args_list:
+                    self.assertEqual(opened.kwargs, {"timeout": 120})
+                self.assertEqual(waits, expected_waits)
+                self.assertEqual(f.written_names(), [])
+                self.assertEqual(self.output.getvalue(), "")
+                self.report.assert_not_called()
+
+    def test_callback_does_not_retry_artifact_listing_transport_failure(self):
+        f = SweepFixture()
+        listing = f"repos/{REPO}/actions/runs/90/artifacts?per_page=100&page=1"
+        fixture_api = f.api
+
+        def api(route):
+            if route == listing:
+                # Use the real API path through the helper's patched request method.
+                return binding.artifacts.Client.api(f, route)
+            return fixture_api(route)
+
+        opener = Mock()
+        opener.open.side_effect = urllib.error.URLError("connection lost")
+        waits = []
+        with patch.object(f, "api", side_effect=api), self.assertRaises(binding.artifacts.RequestError):
+            self.collect_with_archive_opener(f, opener, sleep=waits.append, run_id=90)
+        opener.open.assert_called_once()
+        self.assertEqual(opener.open.call_args.args[0].full_url, "https://api.github.com/" + listing)
+        self.assertEqual(waits, [])
+        self.assertEqual(f.written_names(), [])
+        self.report.assert_not_called()
+
+    def test_real_client_http_errors_abort_the_sweep_without_retry(self):
         url = f"https://api.github.com/repos/{REPO}/actions/artifacts/1090/zip"
         failures = [
             (urllib.error.HTTPError(url, status, "fixture", {}, None),
              f"artifact request failed (HTTP {status})")
             for status in (401, 403, 429, 500, 502, 503)
-        ] + [
-            (error, "artifact transport failed")
-            for error in (TimeoutError("timed out"), OSError("transport unavailable"),
-                          urllib.error.URLError("transport unavailable"))
         ]
         for error, message in failures:
             with self.subTest(error=repr(error), message=message):
@@ -788,15 +855,14 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                 self.report.reset_mock()
                 self.output.seek(0)
                 self.output.truncate()
-                # Keep the actual Client.request translation and fail only urllib.
-                with patch.object(f, "request", binding.artifacts.Client(token="dummy").request), \
-                        patch("urllib.request.build_opener", return_value=opener), \
-                        self.assertRaises(contract.Invalid) as caught:
-                    self.collect(f)
+                waits = []
+                with self.assertRaises(contract.Invalid) as caught:
+                    self.collect_with_archive_opener(f, opener, sleep=waits.append)
                 self.assertEqual(str(caught.exception), message)
                 opener.open.assert_called_once()
                 self.assertEqual(opener.open.call_args.args[0].full_url, f.archive_url(90))
                 self.assertEqual(opener.open.call_args.kwargs, {"timeout": 120})
+                self.assertEqual(waits, [])
                 self.assertEqual(f.written_names(), [])
                 self.assertEqual(self.output.getvalue(), "")
                 self.report.assert_not_called()
@@ -860,15 +926,13 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                         f.store.assets[(f.row["tag_name"], "consumer-hosted-90-7.json")])
                     self.assertEqual((stored["state"], stored["reporting_run_id"]), (earlier, 90))
                     self.assertNotIn((f.row["tag_name"], "consumer-hosted-90-8.json"), f.store.assets)
-                    self.assertEqual(self.report.call_count, 2 if earlier == "failed" else 1)
                     if earlier == "failed":
-                        self.assertEqual(self.report.call_args_list[0].args[:3], (
+                        self.report.assert_called_once()
+                        self.assertEqual(self.report.call_args.args[:3], (
                             f, "v1.6.0", "Release 1.6.0: consumer failed",
                         ))
-                    self.assertEqual(self.report.call_args_list[-1].args, (
-                        f, "receipt-skipped-hosted", "Release chain: receipt artifacts skipped (hosted)",
-                        f"run=91: {reason}",
-                    ))
+                    else:
+                        self.report.assert_not_called()
                     self.assertEqual(self.output.getvalue(), (
                         f"::warning::receipt artifact skipped: role=hosted run=91: {reason}\n"
                     ))
@@ -940,7 +1004,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                 self.assertEqual(f.routes, [*f.discovery_routes(), f"repos/{REPO}/pulls/9"])
                 self.assertEqual(f.written_names(), [])
                 self.assertEqual(f.store.assets, assets)
-                self.assert_skipped(90, INVENTORY_ERROR, f)
+                self.assert_skipped(90, INVENTORY_ERROR)
 
     def test_unretained_older_valid_receipt_is_reported_without_rewriting_state(self):
         for state in ("verified", "failed"):
@@ -959,7 +1023,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                     self.assert_validated(f)
                 self.assertEqual(f.written_names(), [])
                 self.assertEqual(f.store.assets, assets)
-                self.assert_skipped(90, "older receipt has no matching retained evidence", f)
+                self.assert_skipped(90, "older receipt has no matching retained evidence")
 
     def test_older_stored_identity_replayed_from_another_run_is_reported(self):
         f = SweepFixture((90, 91, 92))
@@ -976,7 +1040,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertEqual(f.routes.count(f"repos/{REPO}/pulls/9"), 1)
         self.assertEqual(f.written_names(), [])
         self.assertEqual(f.store.assets, assets)
-        self.assert_skipped(91, IDENTITY_ERROR, f)
+        self.assert_skipped(91, IDENTITY_ERROR)
 
     def test_same_key_same_evidence_is_skipped_without_validation(self):
         f = SweepFixture()
@@ -1008,7 +1072,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                 self.assertEqual(stored["evidence_sha256"], contract.sha256(contract.canonical(f.documents[91])))
                 self.assert_validated(f)
                 self.assertEqual(f.routes.count(f"repos/{REPO}/pulls/9"), 1 if retained else 2)
-                self.assert_skipped(91, IDENTITY_ERROR, f)
+                self.assert_skipped(91, IDENTITY_ERROR)
 
     def test_same_key_different_evidence_is_validated_and_reported_not_stored(self):
         f = SweepFixture()
@@ -1020,7 +1084,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assert_validated(f)
         self.assertEqual(f.written_names(), [])
         self.assertEqual(f.store.assets, assets)
-        self.assert_skipped(90, IDENTITY_ERROR, f)
+        self.assert_skipped(90, IDENTITY_ERROR)
 
     def test_stored_older_receipt_still_advances(self):
         for attempt, sequence in ((89, 100), (90, 6)):
@@ -1035,7 +1099,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                 self.assertEqual(self.output.getvalue(), "")
                 self.report.assert_not_called()
 
-    def test_unchanged_skipped_set_does_not_change_the_issue_body(self):
+    def test_unchanged_skipped_set_replays_the_same_warnings(self):
         f = SweepFixture((90, 91, 92))
         for run_id in f.documents:
             f.documents[run_id] = copy.deepcopy(f.old_shape)
@@ -1044,11 +1108,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
             self.collect(f)
         with patch.dict(os.environ, {"GITHUB_RUN_ID": "600", "GITHUB_REPOSITORY": contract.HUB}):
             self.collect(f)
-        self.assertEqual(self.report.call_count, 2)
-        first, second = self.report.call_args_list
-        self.assertEqual(first, second)
-        self.assertEqual(first.args[1], "receipt-skipped-hosted")
-        self.assertEqual(first.args[3], "\n".join(f"run={run_id}: {INVENTORY_ERROR}" for run_id in (90, 91, 92)))
+        self.report.assert_not_called()
         expected = "".join(
             f"::warning::receipt artifact skipped: role=hosted run={run_id}: {INVENTORY_ERROR}\n"
             for run_id in (90, 91, 92)
@@ -1056,7 +1116,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertEqual(self.output.getvalue(), expected * 2)
         self.assertEqual(f.written_names(), [])
 
-    def test_skipped_issue_lists_at_most_50_runs_and_replays_identically(self):
+    def test_large_skipped_set_logs_every_run_in_order_on_replay(self):
         f = SweepFixture(tuple(reversed(range(90, 150))))
         for run_id in f.documents:
             f.documents[run_id] = copy.deepcopy(f.old_shape)
@@ -1064,16 +1124,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.collect(f)
         f.artifacts.reverse()
         self.collect(f)
-        self.assertEqual(self.report.call_count, 2)
-        first, second = self.report.call_args_list
-        expected_body = "\n".join([
-            *(f"run={run_id}: {INVENTORY_ERROR}" for run_id in range(90, 140)),
-            "and 10 more skipped",
-        ])
-        self.assertEqual(first.args[1:], (
-            "receipt-skipped-hosted", "Release chain: receipt artifacts skipped (hosted)", expected_body,
-        ))
-        self.assertEqual(first.args[3].encode("utf-8"), second.args[3].encode("utf-8"))
+        self.report.assert_not_called()
         expected_warnings = "".join(
             f"::warning::receipt artifact skipped: role=hosted run={run_id}: {INVENTORY_ERROR}\n"
             for run_id in range(90, 150)
@@ -1103,7 +1154,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertTrue(client.files)
         self.assertEqual(store.writes, [])
         self.assertEqual(store.assets, assets)
-        self.assert_skipped(1007, INVENTORY_ERROR, client, role="license")
+        self.assert_skipped(1007, INVENTORY_ERROR, role="license")
 
     def test_callback_revalidates_a_stored_receipt(self):
         f = SweepFixture()
@@ -1134,7 +1185,7 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         with patch.object(f.store, "put", side_effect=contract.Invalid("hub write rejected")):
             self.collect(f)
         self.assertEqual(f.written_names(), [])
-        self.assert_skipped(90, "hub write rejected", f)
+        self.assert_skipped(90, "hub write rejected")
 
     def test_failed_receipt_reports_only_for_current_release(self):
         cases = (
@@ -1230,12 +1281,8 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.report.side_effect = [ValueError("failure report rejected"), None]
         self.collect(f)
         self.assertEqual(f.written_names(), [])
-        self.assertEqual(self.report.call_count, 2)
-        self.assertEqual(self.report.call_args_list[0].args[2], "Release 1.6.0: consumer failed")
-        self.assertEqual(self.report.call_args_list[1].args[1:], (
-            "receipt-skipped-hosted", "Release chain: receipt artifacts skipped (hosted)",
-            "run=90: failure report rejected",
-        ))
+        self.report.assert_called_once()
+        self.assertEqual(self.report.call_args.args[2], "Release 1.6.0: consumer failed")
         self.assertEqual(
             self.output.getvalue(),
             "::warning::receipt artifact skipped: role=hosted run=90: failure report rejected\n",
