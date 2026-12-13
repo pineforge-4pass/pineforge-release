@@ -41,8 +41,9 @@ JOBS = {
 class GitHubProof:
     """Read-only endpoint fixture; changes to response data decide every result."""
 
-    def __init__(self, commit=COMMIT, *, run_offset=0):
+    def __init__(self, commit=COMMIT, *, tag="v1.6.0", run_offset=0):
         self.commit = commit
+        self.tag = tag
         self.repo = {"id": 704, "full_name": HUB, "private": False, "default_branch": "main"}
         self.workflows, self.runs, self.details, self.jobs = {}, {}, {}, {}
         self.calls = []
@@ -107,7 +108,7 @@ class GitHubProof:
         return {"total_count": len(rows), key: copy.deepcopy(rows[(page - 1) * size:page * size])}
 
     def tag_commit(self, repo, tag):
-        if repo != HUB or tag != "v1.6.0":
+        if repo != HUB or tag != self.tag:
             raise AssertionError("unexpected tag identity")
         return self.commit
 
@@ -301,10 +302,12 @@ class MainProofTests(unittest.TestCase):
                 proof.MainProof(api).require_commit(COMMIT)
 
     def test_tag_must_bind_the_requested_exact_commit(self):
-        api = GitHubProof()
-        with self.assertRaises(proof.ProofError):
-            proof.MainProof(api).require_tag("v1.6.0", OTHER)
-        self.assertEqual(proof.MainProof(api).require_tag("v1.6.0", COMMIT)["commit"], COMMIT)
+        for tag in ("v1.6.0", "v2.0.0"):
+            with self.subTest(tag=tag):
+                api = GitHubProof(tag=tag)
+                with self.assertRaises(proof.ProofError):
+                    proof.MainProof(api).require_tag(tag, OTHER)
+                self.assertEqual(proof.MainProof(api).require_tag(tag, COMMIT)["commit"], COMMIT)
 
     def test_cli_has_no_success_override_and_missing_proof_is_nonzero(self):
         api = GitHubProof()
@@ -498,6 +501,23 @@ class FinalizerSweepTests(unittest.TestCase):
             output = Path(directory) / "deliveries.json"
             result = proof.main(["finalize", "--output", str(output)])
             return result, contract.decode(output.read_bytes()), report.call_args_list
+
+    def test_first_stable_of_new_major_records_and_moves_only_its_own_aliases(self):
+        from test_release_parity_wire import finalization_case, release_case
+
+        current, built = release_case("2.0.0")
+        _, store, registry, row = finalization_case(current, built, published=current)
+        previous = registry.tags["latest"]
+        registry.tags["1.16"] = previous
+        result, deliveries, _ = self.sweep(FinalizerProofClient(current), store, registry)
+        self.assertEqual(result, 0)
+        self.assertEqual(deliveries, [{"consumer": "offline", "tag": "v2.0.0", "attempt": 1}])
+        self.assertEqual({op[0] for op in registry.operations}, {
+            "2.0.0", "engine2.0.0-codegen2.0.0", "sha-" + current["hub_commit"][:7], "latest", "2.0",
+        })
+        self.assertEqual(registry.tags["1.16"], previous)
+        self.assertEqual(contract.decode(store.read(row, "release-aliases-before.json")),
+                         {"latest": previous, "2.0": None})
 
     def test_sweep_skips_refused_ready_history_but_fails_unready_history(self):
         cases = (("inventory", True), ("missing-facts-run", True), ("inventory", False))

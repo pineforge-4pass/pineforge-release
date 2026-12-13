@@ -23,6 +23,7 @@ sys.path.insert(0, str(ROOT / "tests"))
 import release_contract as contract
 import release_smoke as smoke
 import test_release_runtime_smoke as existing_smoke
+from parity_bundle import PARITY_CAPABILITY_FROM
 from test_release_binding import candidate, fixture_manifest
 from test_release_parity_wire import alternate_identity, canonical, digest, wire_case
 
@@ -39,8 +40,8 @@ IMAGE_ROOTS = {
 }
 
 
-def runtime_case(root):
-    manifest, built, identity, inventory = wire_case(root)
+def runtime_case(root, *, release=PARITY_CAPABILITY_FROM):
+    manifest, built, identity, inventory = wire_case(root, release=release)
     files = {**copy.deepcopy(PACKAGE_BYTES),
              "parity": {path.name: path.read_bytes() for path in root.iterdir()}}
     for role, entries in PACKAGE_BYTES.items():
@@ -99,17 +100,6 @@ class ParityRuntimeFake:
                         path.write_bytes(raw)
 
     def command(self, *args, input=None):
-        if args[:3] == ("docker", "image", "inspect"):
-            result = json.loads(self.legacy.command(*args, input=input))
-            labels = result[0]["Config"]["Labels"]
-            versions = self.manifest["versions"]
-            labels.update({
-                "org.opencontainers.image.version": "v" + self.manifest["release_version"],
-                "io.pineforge.engine.version": versions["engine"]["version"],
-                "io.pineforge.codegen.version": versions["codegen"]["version"],
-                "io.pineforge.hpo.version": versions["hpo"]["package_version"],
-            })
-            return canonical(result)
         if "--entrypoint" in args and args[args.index("--entrypoint") + 1] == "python3":
             self.calls.append(args)
             arch = args[args.index("--platform") + 1].split("/", 1)[1]
@@ -183,10 +173,11 @@ class ParityRuntimeTests(unittest.TestCase):
         return fake
 
     def test_both_children_compare_real_fixture_bytes_to_producer_binding(self):
-        with tempfile.TemporaryDirectory() as temporary:
-            base = Path(temporary)
-            manifest, built, identity, inventory, children = runtime_case(base / "source")
-            self.assert_control(base / "positive", manifest, built, identity, inventory, children)
+        for release in (PARITY_CAPABILITY_FROM, "2.0.0"):
+            with self.subTest(release=release), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                manifest, built, identity, inventory, children = runtime_case(base / "source", release=release)
+                self.assert_control(base / "positive", manifest, built, identity, inventory, children)
 
     def test_legacy_runtime_needs_no_parity_root_or_child_proof(self):
         with tempfile.TemporaryDirectory() as temporary:

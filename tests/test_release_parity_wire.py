@@ -76,6 +76,16 @@ def wire_case(root, *, release=PARITY_CAPABILITY_FROM):
     return manifest, built, identity, inventory
 
 
+def release_case(release):
+    """A matching manifest and candidate on either side of the parity cutoff."""
+    if not contract.parity_capable(release):
+        manifest = fixture_manifest(release)
+        return manifest, candidate(manifest)
+    with tempfile.TemporaryDirectory() as tmp:
+        manifest, built, _, _ = wire_case(Path(tmp) / "parity", release=release)
+    return manifest, built
+
+
 def finalization_case(manifest, built, *, published=None):
     store = MemoryStore(manifest)
     row = store.get("v" + manifest["release_version"])

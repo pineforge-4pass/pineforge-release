@@ -53,8 +53,9 @@ def check(release: str, engine: str, codegen: str, newest: str = "") -> subproce
 class VersionTest(unittest.TestCase):
     def test_prerelease_sorts_below_its_release(self):
         ordered = ["0.1.25", "0.13.1", "0.14.0", "1.0.0-rc.0", "1.0.0-rc.1",
-                   "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.0.1-rc.1", "1.0.1", "1.1.0"]
-        scrambled = ordered[1::2] + ordered[::-2]
+                   "1.0.0-rc.2", "1.0.0-rc.10", "1.0.0", "1.0.1-rc.1", "1.0.1", "1.1.0",
+                   "1.16.0", "2.0.0-rc.1", "2.0.0"]
+        scrambled = ordered[1::2] + ordered[::2][::-1]
         self.assertEqual(sorted(scrambled, key=rp.parse), ordered)
         self.assertLess(rp.parse("1.0.0-rc.1"), rp.parse("1.0.0"))
         self.assertGreater(rp.parse("1.0.0-rc.1"), rp.parse("0.13.1"))
@@ -138,6 +139,9 @@ class LatestTagTest(unittest.TestCase):
                          "v0.1.25\n")
         self.assertEqual(run("latest-tag", "--stable",
                              stdin="v1.0.0\nv1.0.1-rc.1\nv0.1.25\n").stdout, "v1.0.0\n")
+        tags = "v2.0.0-rc.1\nv1.16.0\n"
+        self.assertEqual(run("latest-tag", "--stable", stdin=tags).stdout, "v1.16.0\n")
+        self.assertEqual(run("latest-tag", "--stable", stdin=tags + "v2.0.0\n").stdout, "v2.0.0\n")
 
     def test_orders_numerically_and_ignores_foreign_tags(self):
         proc = run("latest-tag", stdin="junk\nv0.1.9\nv0.1.10\nrelease-2\n\n")
@@ -202,11 +206,12 @@ class DecideLegacyTest(unittest.TestCase):
     def test_0x_bump_needs_a_0x_hub_version(self):
         # A half-done first pair leaves VERSION=1.0.0 on main with 0.x pins
         # landed; a 0.x event must not patch-bump it into v1.0.1.
-        for current in ("1.0.0", "1.0.0-rc.1", "0.1.26-rc.1"):
+        for current in ("1.0.0", "1.0.0-rc.1", "0.1.26-rc.1", "2.0.0"):
             with self.subTest(current=current):
                 proc = decide("codegen", "0.10.5", self.PREV, current=current)
                 self.assertEqual(proc.returncode, 1)
                 self.assertIn(f"VERSION {current}", proc.stderr)
+                self.assertIn("a pair release half-done", proc.stderr)
                 self.assertEqual(proc.stdout, "")
 
     def test_prerelease_on_the_0x_line_is_refused(self):
@@ -456,7 +461,10 @@ class HpoPairingTest(unittest.TestCase):
                     self.assertEqual(proc.stdout, "")
 
     def test_all_six_arrival_orders_for_stable_and_prerelease(self):
-        for version in ("1.6.0-rc.1", "1.6.0-rc.12", "1.6.0", "1.6.1-rc.1"):
+        for version, landed, prev_hpo in (
+                ("1.6.0-rc.1", "1.5.9", ""), ("1.6.0-rc.12", "1.5.9", ""),
+                ("1.6.0", "1.5.9", ""), ("1.6.1-rc.1", "1.5.9", ""),
+                ("2.0.0", "1.16.0", "1.16.0")):
             for order in permutations(self.COMPONENTS):
                 published = set()
                 for component in order:
@@ -464,9 +472,10 @@ class HpoPairingTest(unittest.TestCase):
                     with self.subTest(version=version, order=order, event=component):
                         result, note = self.decision(
                             component, rp.hpo_version(version) if component == "hpo" else version,
+                            landed=landed, prev_hpo=prev_hpo,
                             published={name: name in published for name in self.COMPONENTS},
                             latest={name: (rp.hpo_version(version) if name == "hpo" else version)
-                                    if name in published else "1.5.9"
+                                    if name in published else landed
                                     for name in self.COMPONENTS})
                         missing = set(self.COMPONENTS) - published
                         self.assertEqual(result["mode"], "wait" if missing else "bump")
@@ -671,19 +680,25 @@ class CheckHpoTest(unittest.TestCase):
                 self.assertIn(f"release {version}", str(caught.exception))
 
     def test_matching_triple_channel_build_pin_and_cli(self):
-        for version, prerelease, moving, pypi in (("1.6.0-rc.1", "true", "false", "1.6.0rc1"),
-                                                ("1.6.0-rc.12", "true", "false", "1.6.0rc12"),
-                                                ("1.6.0", "false", "true", "1.6.0"),
-                                                ("1.6.1-rc.1", "true", "false", "1.6.1rc1")):
-            with self.subTest(version=version):
+        for version, newest, prerelease, moving, pypi in (
+                ("1.6.0-rc.1", "v1.6.0", "true", "false", "1.6.0rc1"),
+                ("1.6.0-rc.12", "v1.6.0", "true", "false", "1.6.0rc12"),
+                ("1.6.0", "v1.6.0", "false", "true", "1.6.0"),
+                ("1.6.1-rc.1", "v1.6.0", "true", "false", "1.6.1rc1"),
+                ("2.0.0-rc.1", "v1.16.0", "true", "false", "2.0.0rc1"),
+                ("2.0.0", "v2.0.0", "false", "true", "2.0.0"),
+                ("1.16.0", "v2.0.0", "false", "false", "1.16.0")):
+            with self.subTest(version=version, newest=newest):
                 expected = {"line": "pair", "prerelease": prerelease, "moving": moving,
                             "codegen_pypi": pypi, "hpo": version, "target": "hpo",
                             "hpo_pep440": pypi, "hpo_version_arg": f"HPO_VERSION={pypi}"}
-                self.assertEqual(rp.check(version, version, version, f"v{version}", newest_stable="v1.6.0"), expected)
+                with self.subTest(interface="api"):
+                    self.assertEqual(rp.check(version, version, version, f"v{version}", newest_stable=newest), expected)
                 proc = run("check", f"--release={version}", f"--engine={version}", f"--codegen={version}",
-                           f"--hpo={version}", "--newest-stable=v1.6.0")
-                self.assertEqual(proc.returncode, 0, proc.stderr)
-                self.assertEqual(outputs(proc), expected)
+                           f"--hpo={version}", f"--newest-stable={newest}")
+                with self.subTest(interface="cli"):
+                    self.assertEqual(proc.returncode, 0, proc.stderr)
+                    self.assertEqual(outputs(proc), expected)
                 missing = check(version, version, version)
                 self.assertEqual(missing.returncode, 1)
                 self.assertIn("hpo", missing.stderr)

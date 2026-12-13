@@ -114,6 +114,7 @@ class HandleUpstreamTest(unittest.TestCase):
 
     def test_first_event_of_a_pair_waits_without_building(self):
         body = _step(self.text, "Wait for the partner")
+        self.assertEqual(body.splitlines()[0], "- name: Wait for the partner release")
         self.assertIn("if: steps.decide.outputs.mode == 'wait'", body)
         self.assertNotIn("git push", body)
 
@@ -1845,7 +1846,9 @@ class HpoWorkflowTest(unittest.TestCase):
                  ("1.6.0", None, False, ""), ("1.6.0", "bad", False, ""), ("1.6.0", "1.6.1", False, ""),
                  ("1.6.0", "1.6.0-rc.1", False, ""), ("1.6.0", "1.6.0", True, "1.6.0"),
                  ("1.6.1-rc.1", None, False, ""), ("1.6.1-rc.1", "1.6.1-rc.2", False, ""),
-                 ("1.6.1-rc.1", "1.6.1-rc.1", True, "1.6.1-rc.1"))
+                 ("1.6.1-rc.1", "1.6.1-rc.1", True, "1.6.1-rc.1"),
+                 ("2.0.0", None, False, ""), ("2.0.0", "1.16.0", False, ""),
+                 ("2.0.0", "2.0.0", True, "2.0.0"))
         for version, hpo, accepted, expected_hpo in cases:
             with self.subTest(version=version, hpo=hpo), tempfile.TemporaryDirectory() as tmp:
                 root = Path(tmp)
@@ -1860,7 +1863,8 @@ class HpoWorkflowTest(unittest.TestCase):
     def test_real_publish_decision_selects_target_and_arguments_at_the_boundary(self):
         cases = (("1.5.9", "", ()), ("1.5.9-rc.1", "", ()), ("1.6.0-rc.0", "", ()),
                  ("1.6.0-rc.1", "hpo", ("HPO_VERSION=1.6.0rc1",)),
-                 ("1.6.0", "hpo", ("HPO_VERSION=1.6.0",)))
+                 ("1.6.0", "hpo", ("HPO_VERSION=1.6.0",)),
+                 ("2.0.0", "hpo", ("HPO_VERSION=2.0.0",)))
         for version, target, arguments in cases:
             with self.subTest(version=version):
                 result = rp.check(version, version, version, hpo=version)
@@ -2333,10 +2337,10 @@ class RedeliverWorkflowTest(unittest.TestCase):
                     self.assertNotIn("continue-on-error", step, "authorization failure must stop the job")
 
     def proof_shell(self, script, environment, tag, problem):
-        from test_release_binding import fixture_manifest
         from test_release_binding_workflows import main_proof_endpoints
+        from test_release_parity_wire import release_case
 
-        manifest = fixture_manifest(tag.removeprefix("v"))
+        manifest, _ = release_case(tag.removeprefix("v"))
         with tempfile.TemporaryDirectory() as temporary:
             root = Path(temporary)
             (root / "endpoints.json").write_text(json.dumps({"main_proof": main_proof_endpoints(
@@ -2458,6 +2462,7 @@ class RedeliverWorkflowTest(unittest.TestCase):
                 ("compute", "compute", "1.6.0", "v1.6.0"),
                 ("compute", "compute", "1.6.0-rc.2", "v1.6.0-rc.10"),
                 ("compute", "offline,compute", "1.6.0", "v1.6.1"),
+                ("compute", "offline,compute", "1.16.0", "v2.0.0"),
                 ("offline", "offline", "", "v1.6.0"),
                 ("application", "application", "not-semver", "v1.6.0")):
             with self.subTest(consumer=consumer, first=first, tag=tag):
@@ -2966,6 +2971,7 @@ class PythonTestGateTest(unittest.TestCase):
     def test_release_rules_run_in_their_own_job(self):
         text = (WORKFLOWS / "python-test.yml").read_text(encoding="utf-8")
         job = text[text.index("\n  release-rules:\n"):]
+        self.assertIn("lockstep pairing", _step(job, "Release rules").splitlines()[0])
         self.assertIn("python3 -m unittest discover -s tests -p 'test_release_*.py' -v", job)
         fingerprint = text[text.index("\n  fingerprint-canonical:\n"):text.index("\n  release-rules:\n")]
         self.assertNotIn("test_release_", fingerprint)
