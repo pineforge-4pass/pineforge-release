@@ -848,12 +848,12 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertEqual(f.written_names(), [])
         self.report.assert_not_called()
 
-    def test_real_client_http_errors_abort_the_sweep_without_retry(self):
+    def test_real_client_http_errors_abort_the_sweep_after_request_retries_only(self):
         url = f"https://api.github.com/repos/{REPO}/actions/artifacts/1090/zip"
         failures = [
             (urllib.error.HTTPError(url, status, "fixture", {}, None),
              f"artifact request failed (HTTP {status})")
-            for status in (401, 403, 429, 500, 502, 503)
+            for status in (400, 401, 403, 410, 415, 429, 500, 502, 503)
         ]
         for error, message in failures:
             with self.subTest(error=repr(error), message=message):
@@ -864,16 +864,32 @@ class ReceiptCollectSweepTests(unittest.TestCase):
                 self.output.seek(0)
                 self.output.truncate()
                 waits = []
-                with self.assertRaises(contract.Invalid) as caught:
+                with patch("time.sleep") as sleep, self.assertRaises(contract.Invalid) as caught:
                     self.collect_with_archive_opener(f, opener, sleep=waits.append)
                 self.assertEqual(str(caught.exception), message)
-                opener.open.assert_called_once()
-                self.assertEqual(opener.open.call_args.args[0].full_url, f.archive_url(90))
-                self.assertEqual(opener.open.call_args.kwargs, {"timeout": 120})
+                opens = 3 if error.code >= 500 else 1
+                self.assertEqual([c.args[0].full_url for c in opener.open.call_args_list],
+                                 [f.archive_url(90)] * opens)
+                for opened in opener.open.call_args_list:
+                    self.assertEqual(opened.kwargs, {"timeout": 120})
+                self.assertEqual(sleep.call_count, opens - 1)
                 self.assertEqual(waits, [])
                 self.assertEqual(f.written_names(), [])
-                self.assertEqual(self.output.getvalue(), "")
+                self.assertEqual(len(self.output.getvalue().splitlines()), opens - 1)
                 self.report.assert_not_called()
+
+    def test_persistent_reset_does_not_restart_the_sweep_retry_budget(self):
+        f = SweepFixture((90, 91))
+        opener = Mock()
+        opener.open.side_effect = ConnectionResetError()
+        waits = []
+        with patch("time.sleep") as sleep, self.assertRaisesRegex(binding.artifacts.RequestError,
+                                                                  "^artifact transport failed$"):
+            self.collect_with_archive_opener(f, opener, sleep=waits.append)
+        self.assertEqual(opener.open.call_count, 3)
+        self.assertEqual(sleep.call_count, 2)
+        self.assertEqual(waits, [])
+        self.assertEqual(f.written_names(), [])
 
     def test_unavailable_earlier_receipt_cannot_bypass_terminal_or_regression_checks(self):
         for source in ("pending", "http404"):
