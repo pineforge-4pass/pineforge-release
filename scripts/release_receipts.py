@@ -20,7 +20,7 @@ import zipfile
 import zlib
 from pathlib import Path
 
-from release_artifacts import Client, RequestError, TransportError
+from release_artifacts import ArtifactNotFound, Client, RequestError, TransportError, with_retry
 from release_contract import (ASSET, COMMIT, HUB, RECEIPT_ROLES, ROLES, SHA, Invalid, Pending,
                               canonical, decode, keys, match, payload, positive,
                               require, sha256, version)
@@ -34,8 +34,8 @@ PRODUCT_SCHEMA = "pineforge/consumer-receipt/v1"
 FACTS_SCHEMA = "pineforge/facts-consumer-receipt/v1"
 COMMON_FIELDS = {"schema", "consumer", "attempt", "sequence", "state", "timestamp",
                  "pr", "ci", "e2e", "deploy", "preview", "deployed", "previous"}
-COLLECT_TRIES = 3
 COLLECT_RETRY_WAITS = (5, 15)
+COLLECT_TRIES = len(COLLECT_RETRY_WAITS) + 1
 
 # TEMPORARY first-adopter previous. Remove together with pineforge-data's BOOTSTRAP_PACKAGE exemption
 # (scripts/release_chain/publishing.py), only after data 0.3.1 is verified AND every retained
@@ -1097,8 +1097,11 @@ def fetch_artifact(client, repo, run, policy, artifacts=None):
         return None
     require(len(found) == 1, "ambiguous consumer receipt artifact")
     # GitHub 415s application/octet-stream on the artifact zip endpoint; release assets need it, artifacts must not use it (incident #61).
-    archive = client.request(f"https://api.github.com/repos/{repo}/actions/artifacts/{found[0]['id']}/zip",
-                             github=True)
+    try:
+        archive = client.request(f"https://api.github.com/repos/{repo}/actions/artifacts/{found[0]['id']}/zip",
+                                 github=True)
+    except ArtifactNotFound:
+        raise Pending("published artifact unavailable") from None
     if found[0].get("digest"):
         require(found[0]["digest"] == "sha256:" + sha256(archive), "receipt archive digest differs")
     try:
@@ -1272,24 +1275,17 @@ def collect(client, hub_client, store, role, run_id=0, *, sleep=time.sleep):
                 # Keep the sweep's only receipt write last, after every other fallible step.
                 store.put(row, name, receipt_raw)
 
-    def collect_with_retry(run):
-        for attempt in range(COLLECT_TRIES):
-            try:
-                return collect_run(run)
-            except TransportError:
-                if attempt == COLLECT_TRIES - 1:
-                    raise RequestError(
-                        f"artifact transport failed for run {run['id']} after {COLLECT_TRIES} tries"
-                    ) from None
-                sleep(COLLECT_RETRY_WAITS[attempt])
-
     for run in sorted(runs, key=lambda row: row["id"]):
         if run_id:
             # Callbacks retain their fail-closed behavior outside the sweep handler.
             collect_run(run)
         else:
             try:
-                collect_with_retry(run)
+                with_retry(lambda: collect_run(run), TransportError, COLLECT_RETRY_WAITS, sleep=sleep)
+            except TransportError:
+                raise RequestError(
+                    f"artifact transport failed for run {run['id']} after {COLLECT_TRIES} tries"
+                ) from None
             except (RequestError, Pending):
                 # Missing prerequisites and request failures must not let a
                 # later receipt advance against incomplete state history.
