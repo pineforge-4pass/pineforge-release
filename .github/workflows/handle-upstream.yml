@@ -271,7 +271,7 @@ jobs:
           img="ghcr.io/pineforge-4pass/pineforge-release:${ver}"
           image=false
           if [ "$candidate" != true ] && docker manifest inspect "$img" >/dev/null 2>&1; then image=true; fi
-          # Monotonicity (downgrade) guard on the DISPATCHED component, the 1.0
+          # Monotonicity (downgrade) guard on the DISPATCHED component, the lockstep
           # pairing rule, and noop / republish / bump / wait: see the script.
           echo "cur_ver=$ver" >> "$GITHUB_OUTPUT"
           partners=()
@@ -289,7 +289,7 @@ jobs:
         if: steps.decide.outputs.mode == 'noop'
         run: echo "Component pins unchanged; image or verified candidate already exists."
 
-      - name: Wait for the partner release (1.0 pair incomplete)
+      - name: Wait for the partner release
         if: steps.decide.outputs.mode == 'wait'
         env:
           COMPONENT: ${{ steps.in.outputs.component }}

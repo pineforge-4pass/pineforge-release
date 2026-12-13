@@ -624,6 +624,14 @@ def _no_publication(result):
                 or result.calls(tool="gh", action="dispatch"))
 
 
+def triple_image_tags(version, sha):
+    """Expected tags for a freshly completed triple in an isolated history."""
+    tags = {version, f"engine{version}-codegen{version}", f"sha-{sha}"}
+    if not rp.parse(version).prerelease:
+        tags.update((version.rsplit(".", 1)[0], "latest"))
+    return tags
+
+
 def _triple_order(w, order, version):
     """One independent history from 1.5.9, replaying the real workflows."""
     components = ("engine", "codegen", "hpo")
@@ -682,10 +690,7 @@ def _triple_order(w, order, version):
             and builds[0].get("target") == "hpo"
             and len(builds[0]["build_args"]) == len(expected) and set(builds[0]["build_args"]) == expected,
             (p.failed_step, builds))
-    sha = w.rev(tag, short=True)
-    tags = (version, f"engine{version}-codegen{version}", f"sha-{sha}")
-    if not prerelease:
-        tags += ("1.6", "latest")
+    tags = triple_image_tags(version, w.rev(tag, short=True))
     w.check("triple publish keeps the channel's image tags, GitHub release flags and fanout",
             w.pushed(p) == {f"{IMAGE}:{t}" for t in tags}
             and w.release(p, tag).get("prerelease") is prerelease

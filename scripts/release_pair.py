@@ -323,7 +323,7 @@ def decide(component: str, version: str, prerelease_flag: str, prev_engine: str,
                             "prereleases start at 1.0.0-rc.1")
         if cur.line != "legacy" or cur.prerelease:
             raise RuleError(f"refusing {component} {v}: VERSION {cur} is not a stable 0.x hub "
-                            "version (is a 1.0 pair release half-done?); 0.x events patch-bump "
+                            "version (is a pair release half-done?); 0.x events patch-bump "
                             "a 0.x VERSION only")
         if v < dprev and not force:
             raise RuleError(f"refusing downgrade {component} {dprev} -> {v} "
