@@ -30,8 +30,7 @@ import release_contract as contract  # noqa: E402
 import test_release_workflows as wiring  # noqa: E402
 import release_main_proof as main_proof  # noqa: E402
 from test_release_main_proof import GitHubProof  # noqa: E402
-from test_release_binding import (FinalizeClient, MemoryRegistry, MemoryStore,  # noqa: E402
-                                  ProducerFixture, damage_engine_prerequisite, fixture_manifest)
+from test_release_binding import MemoryStore, ProducerFixture, damage_engine_prerequisite  # noqa: E402
 
 
 def workflow(name):
@@ -904,15 +903,33 @@ class ReadyWiringTests(unittest.TestCase):
 
 
 class ArrivalReplayTests(unittest.TestCase):
+    def test_historical_triple_tags_match_fresh_finalization_across_majors(self):
+        with patch.object(sys, "path", [str(ROOT / "tools/release-dry-run"), *sys.path]), \
+                patch.object(sys, "dont_write_bytecode", True):
+            import dry_run
+        from test_release_parity_wire import finalization_case, finish, release_case
+
+        for release in ("1.6.0", "1.16.0", "2.0.0-rc.1", "2.0.0"):
+            with self.subTest(release=release):
+                manifest, built = release_case(release)
+                client, store, registry, row = finalization_case(manifest, built)
+                finish(client, store, registry, row, manifest)
+                self.assertEqual(dry_run.triple_image_tags(release, manifest["hub_commit"][:7]),
+                                 {tag for tag, _, _ in registry.operations})
+
     def test_all_arrival_orders_replay_real_handler_shell_then_finalize_and_repeat(self):
+        from test_release_parity_wire import finalization_case, finish, release_case
+
         handler = (ROOT / ".github/workflows/handle-upstream.yml").read_text()
         runner = wiring.HpoWorkflowTest()
-        for ver in ("1.6.0-rc.1", "1.6.0"):
+        for ver, landed, prev_hpo in (("1.6.0-rc.1", "1.5.9", ""), ("1.6.0", "1.5.9", ""),
+                                     ("2.0.0", "1.16.0", "1.16.0")):
             v = pair.parse(ver)
             for order in permutations(("engine", "codegen", "hpo")):
                 with self.subTest(version=ver, order=order), tempfile.TemporaryDirectory() as tmp:
                     root = Path(tmp)
                     runner.fixture(root)
+                    (root / "VERSION").write_text(landed + "\n")
                     http, published = {}, set()
                     for index, role in enumerate(order):
                         published.add(role)
@@ -923,7 +940,7 @@ class ArrivalReplayTests(unittest.TestCase):
                             http[f"https://pypi.org/pypi/pineforge-codegen/{v.pep440}/json"] = {"status": 200, "body": "{}"}
                         else:
                             http[f"https://github.com/pineforge-4pass/pineforge-hpo/releases/download/v{v.pep440}/pineforge_hpo-{v.pep440}-py3-none-any.whl"] = {"status": 200}
-                        http["https://pypi.org/pypi/pineforge-codegen/json"] = {"status": 200, "body": json.dumps({"releases": [v.pep440] if "codegen" in published else ["1.5.9"]})}
+                        http["https://pypi.org/pypi/pineforge-codegen/json"] = {"status": 200, "body": json.dumps({"releases": [v.pep440] if "codegen" in published else [landed]})}
                         (root / "state/http.json").write_text(json.dumps(http))
                         for kind in ("engine", "hpo"):
                             tag = v.pep440 if kind == "hpo" else str(v)
@@ -940,7 +957,7 @@ class ArrivalReplayTests(unittest.TestCase):
                             "COMPONENT": role, "VER": str(v), "PYPI": v.pep440, "HPO_PAIRING": "true", "HPO_VERSION": v.pep440})
                         self.assertEqual(done.returncode, 0, done.stderr)
                         values = {"COMPONENT": role, "VER": str(v), "PAYLOAD_PRERELEASE": str(v.prerelease).lower(),
-                                  "EPREV": "1.5.9", "CPREV": "1.5.9", "HPREV": "", "HPO_PAIRING": "true",
+                                  "EPREV": landed, "CPREV": landed, "HPREV": prev_hpo, "HPO_PAIRING": "true",
                                   "PUBLISHED": "false", "PARTNER_LATEST": ""}
                         for kind in ("engine", "codegen", "hpo"):
                             values[kind.upper() + "_PUBLISHED"] = partners.get(kind + "_published", "false")
@@ -948,15 +965,14 @@ class ArrivalReplayTests(unittest.TestCase):
                         done, decision = runner.shell(root, handler, "Decide action", values)
                         self.assertEqual(done.returncode, 0, done.stderr)
                         self.assertEqual(decision["mode"], "bump" if index == 2 else "wait")
-                    manifest = fixture_manifest(ver)
-                    client, store, registry = FinalizeClient(manifest), MemoryStore(manifest), MemoryRegistry()
-                    tag = "v" + ver
-                    with patch.object(pipeline, "npm", side_effect=lambda c, pin, inv: {
-                            **pin, "npm_version": ver, "npm_integrity": manifest["versions"]["codegen"]["npm_integrity"]}):
-                        event = pipeline.finalize(client, store, registry, store.get(tag))
-                        raw = store.read(store.get(tag), contract.ASSET)
-                        self.assertEqual(event, pipeline.finalize(client, store, registry, store.get(tag)))
-                        self.assertEqual(store.read(store.get(tag), contract.ASSET), raw)
+                        self.assertEqual(decision["release"], ver if index == 2 else "")
+                    manifest, built = release_case(ver)
+                    client, store, registry, row = finalization_case(manifest, built)
+                    event = finish(client, store, registry, row, manifest)
+                    self.assertEqual(event["release_version"], decision["release"])
+                    raw = store.read(row, contract.ASSET)
+                    self.assertEqual(event, finish(client, store, registry, row, manifest))
+                    self.assertEqual(store.read(row, contract.ASSET), raw)
 
 
 if __name__ == "__main__":

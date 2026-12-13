@@ -39,8 +39,10 @@ class SweepFixture(history.HistoryClient):
     """Use the existing archive/discovery fake and real hosted evidence fixture."""
 
     def __init__(self, run_ids=(90,), release_version="1.6.0", *, other_manifests=()):
+        from test_release_parity_wire import release_case
+
         hosted = postmerge.HostedPostmergeFixture()
-        manifest = binding.fixture_manifest(release_version)
+        manifest, _ = release_case(release_version)
         self.facts_raw = contract.canonical(binding.facts_for(manifest))
         manifest["facts"]["sha256"] = contract.sha256(self.facts_raw)
         self.event = contract.payload(contract.canonical(manifest))
@@ -263,30 +265,36 @@ class ReceiptCollectSweepTests(unittest.TestCase):
         self.assertFalse(status["complete"])
 
     def test_required_hosted_target_without_any_retained_artifact_fails(self):
-        f = SweepFixture()
-        f.require_delivery()
-        f.artifacts = []
-        with self.assertRaisesRegex(
-                contract.Invalid, "^required consumer receipt missing: role=hosted releases=v1[.]6[.]0$"):
-            self.collect(f)
-        self.assertEqual(f.routes, [
-            f"repos/{REPO}",
-            f"repos/{REPO}/actions/artifacts?name={POLICY['artifact']}&per_page=100&page=1",
-        ])
-        self.assertEqual(f.written_names(), [])
-        self.assertEqual(self.output.getvalue(), "")
-        self.report.assert_not_called()
+        for release in ("1.6.0", "2.0.0"):
+            with self.subTest(release=release):
+                f = SweepFixture(release_version=release)
+                f.require_delivery()
+                f.artifacts = []
+                with self.assertRaises(contract.Invalid) as error:
+                    self.collect(f)
+                self.assertEqual(str(error.exception),
+                                 f"required consumer receipt missing: role=hosted releases=v{release}")
+                self.assertEqual(f.routes, [
+                    f"repos/{REPO}",
+                    f"repos/{REPO}/actions/artifacts?name={POLICY['artifact']}&per_page=100&page=1",
+                ])
+                self.assertEqual(f.written_names(), [])
+                self.assertEqual(self.output.getvalue(), "")
+                self.report.assert_not_called()
 
     def test_configured_product_target_requires_a_receipt_before_delivery_acceptance(self):
-        f = SweepFixture()
-        f.artifacts = []
-        with patch.dict(os.environ, {"RELEASE_READY_CONSUMERS": "hosted"}), \
-                self.assertRaisesRegex(
-                    contract.Invalid, "^required consumer receipt missing: role=hosted releases=v1[.]6[.]0$"):
-            self.collect(f)
-        self.assertEqual(f.written_names(), [])
-        self.assertEqual(self.output.getvalue(), "")
-        self.report.assert_not_called()
+        for release in ("1.6.0", "2.0.0"):
+            with self.subTest(release=release):
+                f = SweepFixture(release_version=release)
+                f.artifacts = []
+                with patch.dict(os.environ, {"RELEASE_READY_CONSUMERS": "hosted"}), \
+                        self.assertRaises(contract.Invalid) as error:
+                    self.collect(f)
+                self.assertEqual(str(error.exception),
+                                 f"required consumer receipt missing: role=hosted releases=v{release}")
+                self.assertEqual(f.written_names(), [])
+                self.assertEqual(self.output.getvalue(), "")
+                self.report.assert_not_called()
 
     def test_v170_excludes_hosted_and_application_but_keeps_compute_required(self):
         f = SweepFixture(release_version="1.7.0")

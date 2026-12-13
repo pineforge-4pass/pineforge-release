@@ -198,7 +198,7 @@ jobs:
             echo "PINEFORGE_HPO_REJECTED_WHEEL=$RUNNER_TEMP/pineforge_hpo-0.13.2-py3-none-any.whl"
           } >> "$GITHUB_ENV"
 
-      - name: Release rules (version order, prerelease channel, 1.0 pairing)
+      - name: Release rules (version order, prerelease channel, lockstep pairing)
         run: |
           python3 -m py_compile scripts/release_pair.py
           python3 -m unittest discover -s tests -p 'test_release_*.py' -v

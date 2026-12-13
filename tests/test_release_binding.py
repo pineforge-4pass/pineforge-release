@@ -1060,7 +1060,8 @@ class FinalizerTests(unittest.TestCase):
 
     def test_compute_plan_reserves_one_delivery_at_or_above_the_semver_floor(self):
         for release, first in (("1.6.0", "1.6.0"), ("1.6.0-rc.10", "1.6.0-rc.2"),
-                               ("1.6.0", "1.6.0-rc.10"), ("1.10.0", "1.9.9")):
+                               ("1.6.0", "1.6.0-rc.10"), ("1.10.0", "1.9.9"),
+                               ("2.0.0", "1.16.0")):
             with self.subTest(release=release, first=first):
                 deliveries, status, store = self.plan(release, first=first)
                 self.assertEqual(deliveries, [{"consumer": "compute", "tag": "v" + release, "attempt": 1}])
@@ -1484,6 +1485,20 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(self.registry.tags["1.6.0"], event["image"]["digest"])
         self.assertEqual(contract.payload(self.store.read(self.row, contract.ASSET)), event)
         self.assertIsNone(self.finish())
+
+    def test_rollback_of_first_minor_alias_restores_latest_but_reports_incomplete_repair(self):
+        from test_release_parity_wire import finalization_case, release_case
+
+        manifest, built = release_case("2.0.0")
+        client, store, registry, row = finalization_case(manifest, built)
+        previous = registry.tags["latest"]
+        event = pipeline.finalize(client, store, registry, row)
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "99"}), patch.object(rollback, "report_issue"), \
+                self.assertRaisesRegex(contract.Invalid, "^rollback lacks a previous good alias identity$"):
+            rollback.rollback(client, store, registry, "v2.0.0")
+        self.assertEqual(registry.tags["latest"], previous)
+        self.assertEqual(registry.tags["2.0"], event["image"]["digest"])
+        self.assertEqual(registry.tags["2.0.0"], event["image"]["digest"])
 
 
 class DispatchTests(unittest.TestCase):

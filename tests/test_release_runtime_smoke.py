@@ -24,9 +24,13 @@ class RuntimeSmokeTests(unittest.TestCase):
     def command(self, *args, input=None):
         self.calls.append(args)
         if args[:3] == ("docker", "image", "inspect"):
+            versions = self.m["versions"]
             labels = {"org.opencontainers.image.revision": self.m["hub_commit"],
-                      "org.opencontainers.image.version": "v1.6.0", "io.pineforge.engine.version": "1.6.0",
-                      "io.pineforge.codegen.version": "1.6.0", "io.pineforge.hpo.version": "1.6.0"}
+                      "org.opencontainers.image.version": "v" + self.m["release_version"],
+                      "io.pineforge.engine.version": versions["engine"]["version"],
+                      "io.pineforge.codegen.version": versions["codegen"]["version"]}
+            if versions["hpo"]:
+                labels["io.pineforge.hpo.version"] = versions["hpo"]["package_version"]
             return contract.canonical([{"Config": {"Labels": labels}}])
         if args[:2] == ("docker", "pull") or "--entrypoint" in args:
             return b""
@@ -35,8 +39,8 @@ class RuntimeSmokeTests(unittest.TestCase):
         return contract.canonical({"engine": "pineforge", "trades": self.trades, "metrics": {"all": {"num_trades": len(self.trades)}}})
 
     def verify(self):
-        return smoke.verify_runtime(self.m["image"], self.m["versions"], self.m["hub_commit"], "1.6.0", {
-            "codegen": {"pineforge_codegen/__init__.py": "0" * 64}})
+        return smoke.verify_runtime(self.m["image"], self.m["versions"], self.m["hub_commit"],
+                                    self.m["release_version"], {"codegen": {"pineforge_codegen/__init__.py": "0" * 64}})
 
     def test_both_child_digests_run_offline_real_fixture_commands(self):
         with patch.object(smoke, "command", side_effect=self.command):
@@ -51,6 +55,13 @@ class RuntimeSmokeTests(unittest.TestCase):
             if call[:2] == ("docker", "run"):
                 self.assertIn("--network=none", call)
                 self.assertNotIn(contract.IMAGE + "@" + self.m["image"]["digest"], call)
+
+    def test_new_major_cannot_run_with_only_the_legacy_inventory(self):
+        self.m = fixture_manifest("2.0.0")
+        with patch.object(smoke, "command", side_effect=self.command), \
+                self.assertRaisesRegex(contract.Invalid, "^parity capability missing for release$"):
+            self.verify()
+        self.assertEqual(self.calls, [])
 
     def test_zero_trades_and_incomplete_hpo_cannot_produce_proof(self):
         for field, value in (("trades", []), ("hpo", {"ok": True, "trials_completed": 8, "full_parameter_coverage": False})):
