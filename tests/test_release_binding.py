@@ -10,6 +10,7 @@ from __future__ import annotations
 import base64
 import copy
 import hashlib
+import http.client
 import io
 import json
 import os
@@ -20,9 +21,10 @@ import tempfile
 import unittest
 import urllib.error
 import zipfile
+from contextlib import redirect_stderr
 from itertools import permutations
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import call, patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -1774,6 +1776,69 @@ def damage_engine_prerequisite(client, problem):
         raise AssertionError("unknown engine prerequisite fixture fault")
 
 
+class ArtifactRequestTests(unittest.TestCase):
+    url = "https://api.github.com/repos/example/repo/actions/artifacts/7/zip?signature=private-query"
+
+    def setUp(self):
+        self.client = artifacts.Client(token="private-header")
+        self.open = self.enterContext(patch("urllib.request.build_opener")).return_value.open
+        self.sleep = self.enterContext(patch("time.sleep"))
+        self.stderr = io.StringIO()
+        self.enterContext(redirect_stderr(self.stderr))
+
+    def http_error(self, status):
+        return urllib.error.HTTPError(self.url, status, "private-query", {"X-Test": "private-header"}, None)
+
+    def test_server_error_then_success_returns_artifact_and_logs_only_retry_details(self):
+        self.open.side_effect = [self.http_error(500), io.BytesIO(b"artifact")]
+        self.assertEqual(self.client.request(self.url, github=True), b"artifact")
+        self.assertEqual([c.args[0].full_url for c in self.open.call_args_list], [self.url] * 2)
+        self.sleep.assert_called_once_with(1)
+        self.assertEqual(self.stderr.getvalue(), "artifact request: HTTP 500; retry 2/3 in 1s\n")
+
+    def test_reset_during_read_reopens_the_artifact(self):
+        response = unittest.mock.MagicMock()
+        response.__enter__.return_value.read.side_effect = ConnectionResetError(self.url)
+        self.open.side_effect = [response, io.BytesIO(b"complete")]
+        self.assertEqual(self.client.request(self.url, github=True), b"complete")
+        self.assertEqual(self.open.call_count, 2)
+        self.assertEqual(self.stderr.getvalue(), "artifact request: ConnectionResetError; retry 2/3 in 1s\n")
+
+    def test_dropped_connections_then_success(self):
+        for error in (http.client.RemoteDisconnected(), urllib.error.URLError(ConnectionResetError()),
+                      urllib.error.URLError(TimeoutError())):
+            with self.subTest(error=repr(error)):
+                self.open.reset_mock()
+                self.open.side_effect = [error, io.BytesIO(b"artifact")]
+                self.assertEqual(self.client.request(self.url, github=True), b"artifact")
+                self.assertEqual(self.open.call_count, 2)
+
+    def test_missing_artifact_is_pending_after_one_request(self):
+        self.open.side_effect = self.http_error(404)
+        with self.assertRaisesRegex(contract.Pending, r"^artifact request failed \(HTTP 404\)$"):
+            self.client.request(self.url, github=True)
+        self.open.assert_called_once()
+        self.sleep.assert_not_called()
+        self.assertEqual(self.stderr.getvalue(), "")
+
+    def test_persistent_server_error_stops_after_three_requests(self):
+        self.open.side_effect = self.http_error(500)
+        with self.assertRaisesRegex(artifacts.RequestError, r"^artifact request failed \(HTTP 500\)$"):
+            self.client.request(self.url, github=True)
+        self.assertEqual(self.open.call_count, 3)
+        self.assertEqual(self.sleep.call_args_list, [call(1), call(2)])
+        self.assertEqual(self.stderr.getvalue(), "artifact request: HTTP 500; retry 2/3 in 1s\n"
+                                                "artifact request: HTTP 500; retry 3/3 in 2s\n")
+
+    def test_server_error_does_not_replay_a_write(self):
+        self.open.side_effect = self.http_error(503)
+        with self.assertRaises(artifacts.RequestError):
+            self.client.request("https://uploads.github.com/repos/example/repo/releases/1/assets",
+                                method="POST", data=b"artifact", github=True, binary=True)
+        self.open.assert_called_once()
+        self.sleep.assert_not_called()
+
+
 class ProducerTests(unittest.TestCase):
     def test_engine_from_1_8_0_requires_only_linux_archives(self):
         from parity_bundle import PARITY_CAPABILITY_FROM
@@ -1909,6 +1974,7 @@ class ProducerTests(unittest.TestCase):
                     self.assertEqual(out["mode"], "bump" if index == 2 else "wait", (v, order, note))
 
     def test_404_is_pending_but_auth_rate_limit_and_transport_are_errors(self):
+        self.enterContext(patch("time.sleep"))
         for status, kind in ((404, contract.Pending), (401, contract.Invalid), (403, contract.Invalid), (429, contract.Invalid), (503, contract.Invalid)):
             opener = unittest.mock.Mock()
             opener.open.side_effect = urllib.error.HTTPError("https://api.github.com/example", status, "fixture", {}, None)

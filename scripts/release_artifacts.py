@@ -10,7 +10,9 @@ import os
 from pathlib import Path
 import re
 import subprocess
+import sys
 import tarfile
+import time
 import urllib.error
 import urllib.parse
 import urllib.request
@@ -28,6 +30,8 @@ PRODUCERS = {"engine": "pineforge-4pass/pineforge-engine",
 ENGINE_LINUX_ONLY_FROM = pair.parse("1.8.0")
 REPO_ROOT = Path(__file__).resolve().parent.parent
 PARITY_BUNDLE_ROOT = REPO_ROOT / "docker/parity"
+REQUEST_RETRY_WAITS = (1, 2)
+REQUEST_TRIES = len(REQUEST_RETRY_WAITS) + 1
 
 
 class RequestError(Invalid):
@@ -36,6 +40,33 @@ class RequestError(Invalid):
 
 class TransportError(RequestError):
     """No HTTP answer due to a connection, timeout or socket failure."""
+
+
+class ArtifactNotFound(Pending):
+    """An HTTP 404, distinct from a pending prerequisite."""
+
+
+class _TransientRequestError(RequestError):
+    """Retried at the request level; a sweep must not retry the whole run too."""
+
+    def __init__(self, message, reason):
+        super().__init__(message)
+        self.reason = reason
+
+
+def with_retry(operation, retry_on, waits, *, sleep, on_retry=None):
+    for attempt, wait in enumerate(waits, start=2):
+        try:
+            return operation()
+        except retry_on as error:
+            if on_retry is not None:
+                on_retry(error, attempt, wait)
+            sleep(wait)
+    return operation()
+
+
+def _log_retry(error, attempt, wait):
+    print(f"artifact request: {error.reason}; retry {attempt}/{REQUEST_TRIES} in {wait}s", file=sys.stderr)
 
 
 class SafeRedirect(urllib.request.HTTPRedirectHandler):
@@ -48,7 +79,7 @@ class SafeRedirect(urllib.request.HTTPRedirectHandler):
 
 
 class Client:
-    """404 is missing. Auth, rate limits and every other HTTP/transport error fail."""
+    """404 is missing. Retry transient reads, never replay writes."""
 
     def __init__(self, token=None):
         self.token = os.environ.get("GH_TOKEN", "") if token is None else token
@@ -68,16 +99,31 @@ class Client:
             if not binary:
                 data = canonical(data)
         request = urllib.request.Request(url, data=data, headers=headers, method=method)
+        if method != "GET":
+            return self._send(request)
+        return with_retry(lambda: self._send(request), _TransientRequestError, REQUEST_RETRY_WAITS,
+                          sleep=time.sleep, on_retry=_log_retry)
+
+    @staticmethod
+    def _send(request):
         try:
             with urllib.request.build_opener(SafeRedirect()).open(request, timeout=120) as response:
                 raw = response.read(512 * 1024 * 1024 + 1)
                 require(len(raw) <= 512 * 1024 * 1024, "artifact exceeds size limit")
                 return raw
         except urllib.error.HTTPError as error:
+            message = f"artifact request failed (HTTP {error.code})"
             if error.code == 404:
-                raise Pending("published artifact unavailable") from None
-            raise RequestError(f"artifact request failed (HTTP {error.code})") from None
-        except (urllib.error.URLError, TimeoutError, OSError):
+                raise ArtifactNotFound(message) from None
+            if error.code >= 500:
+                raise _TransientRequestError(message, f"HTTP {error.code}") from None
+            raise RequestError(message) from None
+        except OSError as error:
+            # RemoteDisconnected is a ConnectionResetError. urllib can wrap either.
+            wrapped = isinstance(error, urllib.error.URLError)
+            reason = error.reason if wrapped else error
+            if isinstance(reason, ConnectionResetError) or (wrapped and isinstance(reason, TimeoutError)):
+                raise _TransientRequestError("artifact transport failed", type(reason).__name__) from None
             raise TransportError("artifact transport failed") from None
 
     def api(self, route, *, method="GET", data=None):
