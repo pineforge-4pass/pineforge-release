@@ -548,7 +548,11 @@ class SourceNoticeTest(unittest.TestCase):
 
     def test_template_preserves_biz_notice_verbatim_except_version_token(self):
         approved = (FIXTURES / "GPL-NOTICE-v2.txt").read_text(encoding="utf-8")
-        self.assertEqual(self.template, approved.replace("<this version>", "@RELEASE_VERSION@"))
+        debian, pine = self.template.split("\n\n")
+        self.assertEqual(debian + "\n", approved.replace("<this version>", "@RELEASE_VERSION@"))
+        self.assertIn("libpineforge_pine.a", pine)
+        self.assertIn("PineForge Source License 1.2", pine)
+        self.assertIn("https://pypi.org/project/pineforge-codegen/", pine)
         self.assertEqual(re.findall(r"@[A-Za-z0-9_]+@", self.template), ["@RELEASE_VERSION@"])
         self.assertNotIn("<this version>", self.template)
 

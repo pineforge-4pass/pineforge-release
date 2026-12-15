@@ -73,10 +73,22 @@ RUN --mount=type=secret,id=github_token set -eux; \
       --api-root https://api.github.com --browser-root https://github.com \
       --token-file /run/secrets/github_token; \
     sha256sum -c "${base}.tar.gz.sha256"; \
-    tar -xzf "${base}.tar.gz"; \
-    mkdir -p /opt/pineforge; \
-    cp -r "/tmp/${base}/lib"     /opt/pineforge/lib; \
-    cp -r "/tmp/${base}/include" /opt/pineforge/include
+    mkdir -p "/tmp/engine" /opt/pineforge/lib; \
+    tar -xzf "${base}.tar.gz" --strip-components=1 -C "/tmp/engine"; \
+    cp "/tmp/engine/lib/libpineforge.a" /opt/pineforge/lib/; \
+    cp -r "/tmp/engine/include" /opt/pineforge/include
+
+# Build the wheel's Pine sources against the installed kernel. The writable
+# mount keeps the builder's cache out of the wheel copied into the image.
+RUN --mount=type=bind,from=codegen,source=/opt/codegen,target=/opt/codegen,rw \
+    apt-get update && apt-get install -y --no-install-recommends \
+        g++ libeigen3-dev cmake make \
+    && cp -r /tmp/engine/lib/cmake /opt/pineforge/lib/ \
+    && python3 -I -c 'import shutil, sys; from pathlib import Path; \
+        sys.path.insert(0, "/opt/codegen"); \
+        import pineforge_codegen.pine_library; \
+        prefix = Path("/opt/pineforge"); \
+        shutil.copyfile(pineforge_codegen.pine_library.build(prefix, jobs=4), prefix / "lib/libpineforge_pine.a")'
 
 # --- Stage 3: final = toolchain + engine lib + codegen + harness --------------
 FROM debian:trixie-slim AS release
@@ -296,7 +308,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
       --report /tmp/hpo-resolution.json; \
     pip3 install --break-system-packages --no-cache-dir --no-deps \
       --target /opt/hpo "$wheel"; \
-    mkdir -p /opt/hpo-licenses/pineforge-hpo /opt/hpo-licenses/pineforge-codegen; \
+    mkdir -p /opt/hpo-licenses/pineforge-hpo /opt/hpo-licenses/pineforge-codegen/script_types; \
     set -- /opt/hpo/pineforge_hpo-*.dist-info/licenses; \
     test "$#" -eq 1; \
     test -f "$1/LICENSE"; test -f "$1/NOTICE"; \
@@ -304,7 +316,8 @@ RUN --mount=type=secret,id=github_token set -eu; \
     cp -r "$1/." /opt/hpo-licenses/pineforge-hpo/; \
     set -- /opt/codegen/pineforge_codegen-*.dist-info/licenses; \
     test "$#" -eq 1; test -f "$1/LICENSE"; \
-    cp -r "$1/." /opt/hpo-licenses/pineforge-codegen/
+    cp -r "$1/." /opt/hpo-licenses/pineforge-codegen/; \
+    cp /opt/codegen/pineforge_codegen/script_types/LICENSE /opt/hpo-licenses/pineforge-codegen/script_types/LICENSE
 
 # --- HPO toolchain: shared by the native build and the FULL runtime -----------
 # Exact Debian trixie pins for both architectures come from public package

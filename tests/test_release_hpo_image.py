@@ -720,6 +720,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
 
     def assert_asset_fetch_wiring(self, dockerfile):
         stages = _dockerfile_stages(dockerfile)
+        after_fetch = []
         for stage in stages:
             if stage.name not in self.ASSET_FETCH_PREFIXES:
                 self.assertNotIn("fetch_release_asset.py", stage.text)
@@ -727,12 +728,15 @@ RUN --mount=type=secret,id=github_token set -eu; \
                 self.assertNotIn("github_token", stage.text)
                 continue
             expected = _dockerfile_instructions(self.ASSET_FETCH_PREFIXES[stage.name])
-            self.assertEqual(stage.instructions[:-1], expected[:-1], stage.name)
-            keyword, run = stage.instructions[-1]
+            fetch = len(expected) - 1
+            self.assertEqual(stage.instructions[:fetch], expected[:-1], stage.name)
+            keyword, run = stage.instructions[fetch]
             self.assertEqual(keyword, "RUN")
             self.assertTrue(run.startswith(expected[-1][1] + " "), stage.name)
             self.assertEqual(run.count("python3 -I /tmp/fetch_release_asset.py"),
                              2 if stage.name == "engine" else 1)
+            after_fetch.extend((stage.name, op) for op, _ in stage.instructions[fetch + 1:])
+        self.assertEqual(after_fetch, [("engine", "RUN")])
         self.assertEqual({stage.name for stage in stages} & set(self.ASSET_FETCH_PREFIXES),
                          set(self.ASSET_FETCH_PREFIXES))
 
@@ -801,6 +805,35 @@ RUN --mount=type=secret,id=github_token set -eu; \
                     self.assertIn("python3-pip", _apt_packages(named[name]))
                 with self.assertRaisesRegex(AssertionError, "explicitly install python3"):
                     self.assert_asset_fetch_python_dependencies(mutant)
+
+    def test_pine_runtime_comes_from_the_codegen_wheel(self):
+        engine = self.named["engine"]
+        fetch, build = [body for op, body in engine.instructions if op == "RUN"][-2:]
+        self.assertIn("pineforge_codegen.pine_library", build)
+        self.assertIn("sha256sum -c", fetch)
+        self.assertNotIn("libpineforge_pine.a", fetch)
+        # The extracted package supplies the kernel, headers and CMake metadata only.
+        self.assertEqual(re.findall(r'/tmp/engine/[^"\s;]+', fetch + " " + build),
+                         ["/tmp/engine/lib/libpineforge.a", "/tmp/engine/include",
+                          "/tmp/engine/lib/cmake"])
+        self.assertTrue(build.startswith("--mount=type=bind,from=codegen,source=/opt/codegen,"))
+        self.assertIn("target=/opt/codegen", build)
+        self.assertTrue({"cmake", "make", "g++", "libeigen3-dev"} <= _apt_packages(engine))
+        self.assertIn('sys.path.insert(0, "/opt/codegen")', build)
+        self.assertIn('prefix = Path("/opt/pineforge")', build)
+        self.assertIn('shutil.copyfile(pineforge_codegen.pine_library.build(prefix, jobs=4), '
+                      'prefix / "lib/libpineforge_pine.a")', " ".join(build.split()))
+        copies = [shlex.split(body) for op, body in self.named["release"].instructions
+                  if op == "COPY"]
+        self.assertIn(["--from=engine", "/opt/pineforge/lib", "/opt/pineforge/lib"], copies)
+
+        path = "pineforge-codegen/script_types/LICENSE"
+        self.assertIn("cp /opt/codegen/pineforge_codegen/script_types/LICENSE "
+                      "/opt/hpo-licenses/" + path, " ".join(self.named["hpo-wheel"].text.split()))
+        sums = (REPO / "docker" / "LICENSE-SHA256SUMS").read_text(encoding="utf-8")
+        self.assertEqual([line.split("  ")[0] for line in sums.splitlines()
+                          if line.endswith("  " + path)],
+                         [PinnedLicenceDigestsTest.PINNED["pineforge-codegen/LICENSE"]])
 
     def test_last_stage_is_a_no_op_release_alias_with_the_original_entrypoint(self):
         last = self.stages[-1]
