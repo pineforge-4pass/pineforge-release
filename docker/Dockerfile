@@ -385,6 +385,19 @@ RUN test -n "${HPO_VERSION}" && test -n "${HPO_GCC_DEFAULTS_VERSION}" && test -n
     && test -n "${HPO_BINUTILS_VERSION}" && test -n "${HPO_EIGEN_VERSION}" \
     || { echo "ERROR: HPO_VERSION and HPO runtime toolchain package version build-args are required" >&2; exit 1; }
 
+# The wheel and native source both verify HPO_VERSION. Match it to the engine
+# (X.Y.Z-rc.N is X.Y.ZrcN on the wheel) and check the reviewed HPO ABI against
+# the installed header. HPO 2.0.0 expects PF_ABI_VERSION 10.
+RUN set -eu; \
+    want_hpo="$(printf '%s\n' "${PINEFORGE_ENGINE_VERSION}" | sed 's/-rc\./rc/')"; \
+    hpo_abi=10; \
+    engine_abi="$(sed -n 's/^#define PF_ABI_VERSION \([0-9][0-9]*\).*/\1/p' /opt/pineforge/include/pineforge/pineforge.h)"; \
+    if [ -z "$want_hpo" ] || [ "${HPO_VERSION}" != "$want_hpo" ] || \
+       [ -z "$engine_abi" ] || [ "$engine_abi" != "$hpo_abi" ]; then \
+      echo "ERROR: engine ${PINEFORGE_ENGINE_VERSION} requires HPO_VERSION=${want_hpo} (got ${HPO_VERSION}); HPO expects PF_ABI_VERSION=${hpo_abi} (got ${engine_abi:-?})" >&2; exit 1; \
+    fi; \
+    echo "HPO ${HPO_VERSION} matches engine ${PINEFORGE_ENGINE_VERSION} ABI ${engine_abi}"
+
 LABEL org.opencontainers.image.description="Full PineScript v6 -> deterministic backtest and HPO (engine static lib + bundled codegen transpiler + native HPO runner)" \
       io.pineforge.hpo.version="${HPO_VERSION}"
 
