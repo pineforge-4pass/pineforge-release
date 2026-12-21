@@ -5,8 +5,8 @@
 #
 # The engine no longer ships a Docker image; it is a C++ library delivered as a
 # per-arch GitHub Release tarball (libpineforge.a + headers). This image fetches
-# that tarball, lays a g++/Eigen/python3 toolchain + the codegen transpiler +
-# the entrypoint/run_json harness on top, and IS the standalone `.pine -> trades`
+# that tarball, builds the batch runner from the same tag and adds the runtime
+# toolchain, transpiler and harness to make the standalone `.pine -> trades`
 # tool. Downstream (the MCP servers, end users) consume THIS image.
 #
 # Versions are NOT pinned in this file. CI resolves them and supplies them as
@@ -78,7 +78,47 @@ RUN --mount=type=secret,id=github_token set -eux; \
     cp -r "/tmp/${base}/lib"     /opt/pineforge/lib; \
     cp -r "/tmp/${base}/include" /opt/pineforge/include
 
-# --- Stage 3: final = toolchain + engine lib + codegen + harness --------------
+# --- Build the native batch runner and its matching window planner ------------
+FROM debian:trixie-slim AS engine-run
+RUN apt-get update && apt-get install -y --no-install-recommends \
+        g++ cmake make libeigen3-dev python3 ca-certificates git \
+    && rm -rf /var/lib/apt/lists/*
+WORKDIR /source
+ARG ENGINE_VERSION
+# Proof builds only: use the same ref as scripts/sync-harness.sh before tagging.
+ARG PF_ENGINE_REF=
+RUN --mount=type=secret,id=github_token set -eu; \
+    ref="${PF_ENGINE_REF:-refs/tags/v${ENGINE_VERSION}}"; \
+    git init -q; \
+    header=; \
+    if [ -s /run/secrets/github_token ]; then \
+      header="Authorization: Basic $(printf 'x-access-token:%s' "$(cat /run/secrets/github_token)" | base64 -w0)"; \
+    fi; \
+    GIT_AUTH_HEADER="$header" git --config-env=http.extraHeader=GIT_AUTH_HEADER fetch --depth=1 --no-tags \
+      https://github.com/pineforge-4pass/pineforge-engine.git "$ref"; \
+    git checkout -q --detach FETCH_HEAD; \
+    test "$(cat VERSION)" = "${ENGINE_VERSION}"
+
+# FILE takes the version from VERSION; the project include supplies the clean
+# checkout's short commit ID before the engine generates its version header.
+RUN set -eu; \
+    short_sha="$(git rev-parse --short=7 HEAD)"; \
+    printf 'set(PINEFORGE_VERSION_GIT_SHA "%s")\nset(PINEFORGE_VERSION_DIRTY OFF)\n' \
+      "$short_sha" > /identity.cmake; \
+    cmake -S /source -B /build \
+      -DCMAKE_BUILD_TYPE=Release \
+      -DEigen3_DIR:PATH=/usr/share/eigen3/cmake \
+      -DFETCHCONTENT_FULLY_DISCONNECTED=ON \
+      -DPINEFORGE_BUILD_TESTS=OFF \
+      -DPINEFORGE_BUILD_TUTORIAL=OFF \
+      -DPINEFORGE_VERSION_SOURCE=FILE \
+      -DCMAKE_PROJECT_INCLUDE=/identity.cmake \
+      -DCMAKE_INSTALL_LIBDIR=lib \
+      -DCMAKE_INSTALL_PREFIX=/opt/pineforge \
+      -DPINEFORGE_BUILD_BATCH_RUNNER=ON; \
+    cmake --build /build --target pineforge-run-image --parallel 4
+
+# --- Runtime: toolchain + engine lib + runner + codegen + harness -------------
 FROM debian:trixie-slim AS release
 ARG ENGINE_VERSION
 ARG CODEGEN_VERSION
@@ -123,6 +163,8 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN mkdir -p /opt/pineforge/bin
 COPY --from=engine  /opt/pineforge/lib       /opt/pineforge/lib
 COPY --from=engine  /opt/pineforge/include   /opt/pineforge/include
+COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run
+COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so /opt/pineforge/lib/libpineforge_window_plan.so
 COPY --from=codegen /opt/codegen             /opt/pineforge/pycodegen
 # The harness is the engine's runtime files for the pinned engine tag, all sixteen and nothing
 # else: scripts/sync-harness.sh writes them into docker/ and records their sha256 in
@@ -150,13 +192,13 @@ RUN chmod +x /opt/pineforge/bin/entrypoint.sh /opt/pineforge/bin/run_json.py
 # Every harness file in the image must be byte for byte the engine's file at the ref that
 # scripts/sync-harness.sh synced from: the script recorded the sha256 of each fetched file in
 # HARNESS-SHA256SUMS and the build recomputes them here, on the installed files. The sums file
-# must name exactly the sixteen files above, in sorted order, and nothing else may sit in bin/;
+# must name exactly the sixteen files above, in sorted order. Only pineforge-run may sit beside them;
 # a missing, extra, changed or empty entry fails the build.
 RUN set -eu; \
     cd /opt/pineforge/bin; \
     want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
     listed="$(sed 's/^[0-9a-f]\{64\}  //' HARNESS-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
-    present="$(LC_ALL=C ls -A | grep -v '^HARNESS-SHA256SUMS$' | tr '\n' ' ' | sed 's/ $//')"; \
+    present="$(LC_ALL=C ls -A | grep -vx -e HARNESS-SHA256SUMS -e pineforge-run | tr '\n' ' ' | sed 's/ $//')"; \
     if [ "$listed" != "$want" ] || [ "$present" != "$want" ]; then \
       echo "ERROR: HARNESS-SHA256SUMS lists [${listed}] and bin/ holds [${present}]; both must be exactly [${want}]" >&2; exit 1; \
     fi; \

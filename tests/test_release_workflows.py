@@ -2733,6 +2733,27 @@ class HarnessSyncTest(unittest.TestCase):
             with self.subTest(file=src):
                 self.assertEqual(src, dst)  # one directory, under its own name: importable from run_json.py's
 
+    def test_release_builds_and_installs_pineforge_run_image(self):
+        from test_release_hpo_image import _dockerfile_stages
+
+        stages = {stage.name: stage for stage in _dockerfile_stages(self.dockerfile)}
+        self.assertIn("engine-run", stages)
+        self.assertIn(("ARG", "PF_ENGINE_REF="), stages["engine-run"].instructions)
+        build = "\n".join(body for op, body in stages["engine-run"].instructions if op == "RUN")
+        self.assertIn("-DPINEFORGE_BUILD_BATCH_RUNNER=ON", build)
+        self.assertIn("-DCMAKE_INSTALL_LIBDIR=lib", build)
+        self.assertIn("-DPINEFORGE_VERSION_SOURCE=FILE", build)
+        self.assertIn("-DCMAKE_PROJECT_INCLUDE=", build)
+        self.assertRegex(build, r"\bcmake --build \S+ --target pineforge-run-image\b")
+        copies = [shlex.split(body) for op, body in stages["release"].instructions
+                  if op == "COPY" and body.startswith("--from=engine-run ")]
+        self.assertCountEqual(copies, [
+            ["--from=engine-run", path, path] for path in (
+                "/opt/pineforge/bin/pineforge-run",
+                "/opt/pineforge/lib/libpineforge_window_plan.so",
+            )
+        ])
+
     def test_the_build_checks_the_installed_files_against_the_recorded_sums(self):
         check = "sha256sum -c --strict HARNESS-SHA256SUMS"
         self.assertIn(check, self.dockerfile)
@@ -2759,6 +2780,8 @@ class HarnessSyncTest(unittest.TestCase):
         self.assertIn('BASE="https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/${REF}/docker"\n',
                       self.script)
         self.assertEqual(self.script.count("raw.githubusercontent.com"), 1)
+        self.assertIn('ref="${PF_ENGINE_REF:-refs/tags/v${ENGINE_VERSION}}"', self.dockerfile)
+        self.assertNotIn("PF_ENGINE_REF", (WORKFLOWS / "publish.yml").read_text(encoding="utf-8"))
 
     def test_the_script_fetches_every_file_and_records_the_sums_of_what_it_fetched(self):
         fetch = 'curl -fsSL "${BASE}/${f}" -o "docker/${f}"'
@@ -2857,10 +2880,10 @@ class HarnessBuildCheckTest(unittest.TestCase):
 
     def _names(self, bin_dir: Path) -> tuple[list[str], list[str]]:
         """The two name lists the check compares, read off the layout: the names in its sums file, in the
-        file's order, and the names in its directory, in C order, without the sums file."""
+        file's order, and the names in its directory, in C order, without the sums file or native runner."""
         lines = (bin_dir / self.SUMS).read_bytes().decode("utf-8").splitlines()
         listed = [line.split("  ", 1)[1] for line in lines]
-        present = sorted(entry.name for entry in bin_dir.iterdir() if entry.name != self.SUMS)
+        present = sorted(entry.name for entry in bin_dir.iterdir() if entry.name not in (self.SUMS, "pineforge-run"))
         return listed, present
 
     def _edit_sums(self, bin_dir: Path, edit) -> None:
@@ -2915,11 +2938,13 @@ class HarnessBuildCheckTest(unittest.TestCase):
             victim.write_bytes(data[:middle] + bytes([data[middle] ^ 1]) + data[middle + 1:])
             self._fails_on_hash(bin_dir, victim.name)
 
-    def test_a_seventeenth_file_in_the_directory_fails_the_check(self):
+    def test_only_pineforge_run_may_sit_beside_the_harness(self):
         with tempfile.TemporaryDirectory() as tmp:
             bin_dir = self._layout(Path(tmp))
             self._passes(bin_dir)
-            (bin_dir / "run_extra_stage.py").write_bytes(b"print('a file the sums file does not list')\n")
+            (bin_dir / "pineforge-run").touch()
+            self._passes(bin_dir)
+            (bin_dir / "pineforge-run.py").touch()
             self._fails_on_names(bin_dir)
 
     def test_a_missing_file_fails_the_check(self):

@@ -492,8 +492,11 @@ def _without_tzdata_package(text: str) -> str:
 
 
 def _restore_original_harness_manifest(text: str) -> str:
-    """Undo exactly the harness list additions for the original runtime pin."""
+    """Undo exactly the runner and harness additions for the original runtime pin."""
     changes = (
+        ("COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run\n", ""),
+        ("COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so "
+         "/opt/pineforge/lib/libpineforge_window_plan.so\n", ""),
         ("# The harness is the engine's runtime files for the pinned engine tag, all sixteen and nothing\n",
          "# The harness is the engine's runtime files for the pinned engine tag, all eight and nothing\n"),
         ("# bind_compiled_inventory.py; Python helpers import modules from this directory.\n",
@@ -506,8 +509,9 @@ def _restore_original_harness_manifest(text: str) -> str:
         ("COPY docker/pineforge_sink_to_json.py   /opt/pineforge/bin/pineforge_sink_to_json.py\n", ""),
         ("COPY docker/quota_columns.py           /opt/pineforge/bin/quota_columns.py\n", ""),
         ("COPY docker/run_quota.py               /opt/pineforge/bin/run_quota.py\n", ""),
-        ("# must name exactly the sixteen files above, in sorted order, and nothing else may sit in bin/;\n",
+        ("# must name exactly the sixteen files above, in sorted order. Only pineforge-run may sit beside them;\n",
          "# must name exactly the eight files above, in this order, and nothing else may sit in bin/;\n"),
+        ("grep -vx -e HARNESS-SHA256SUMS -e pineforge-run", "grep -v '^HARNESS-SHA256SUMS$'"),
         ('    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \\\n',
          '    want="bind_compiled_inventory.py entrypoint.sh request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py selected_window_plan.py selected_window_report.py"; \\\n'),
         ('    echo "harness: the sixteen files match HARNESS-SHA256SUMS"\n',
@@ -601,9 +605,9 @@ def _trixie_packaging_problems(dockerfile: str, args_text: str) -> list[str]:
     named = {stage.name: stage for stage in stages}
     problems = []
     external = {stage.name: stage.base for stage in stages if stage.base not in named}
-    if external != dict.fromkeys(("codegen", "engine", "release", "hpo-toolchain"),
+    if external != dict.fromkeys(("codegen", "engine", "engine-run", "release", "hpo-toolchain"),
                                  "debian:trixie-slim"):
-        problems.append("all four Debian bases must be exactly debian:trixie-slim")
+        problems.append("all five Debian bases must be exactly debian:trixie-slim")
     if _read_toolchain_arguments(args_text) != TRIXIE_TOOLCHAIN_PINS:
         problems.append("toolchain values must match the six reviewed trixie pins")
     expected = {
@@ -724,7 +728,13 @@ RUN --mount=type=secret,id=github_token set -eu; \
             if stage.name not in self.ASSET_FETCH_PREFIXES:
                 self.assertNotIn("fetch_release_asset.py", stage.text)
                 self.assertNotIn("ASSET_FETCH_", stage.text)
-                self.assertNotIn("github_token", stage.text)
+                if stage.name == "engine-run":
+                    fetch = _run_block(stage.text, "fetch --depth=1")
+                    self.assertTrue(fetch.startswith("RUN --mount=type=secret,id=github_token set -eu; "))
+                    self.assertIn("/run/secrets/github_token", fetch)
+                    self.assertNotIn("github_token", stage.text.replace(fetch, "", 1))
+                else:
+                    self.assertNotIn("github_token", stage.text)
                 continue
             expected = _dockerfile_instructions(self.ASSET_FETCH_PREFIXES[stage.name])
             self.assertEqual(stage.instructions[:-1], expected[:-1], stage.name)
@@ -818,14 +828,14 @@ RUN --mount=type=secret,id=github_token set -eu; \
 
     def test_default_reachability_has_no_declared_or_required_hpo_argument(self):
         reached = _reachable_stages(self.stages)
-        self.assertEqual(reached, {"default", "release-notice", "release", "engine", "codegen"})
+        self.assertEqual(reached, {"default", "release-notice", "release", "engine", "engine-run", "codegen"})
         self.assertEqual(_hpo_arguments(self.stages, reached), set())
         self.assertEqual(_hpo_arguments(self.stages, reached, required=True), set())
 
     def test_hpo_reaches_its_build_stages_and_requires_all_nine_arguments(self):
         reached = _reachable_stages(self.stages, "hpo")
         self.assertEqual(reached, {"hpo", "hpo-wheel", "hpo-toolchain", "hpo-native",
-                                   "release", "engine", "codegen"})
+                                   "release", "engine", "engine-run", "codegen"})
         required = {"HPO_VERSION", "HPO_GCC_DEFAULTS_VERSION", "HPO_GCC_VERSION",
                     "HPO_BINUTILS_VERSION", "HPO_EIGEN_VERSION", "HPO_CMAKE_VERSION",
                     "HPO_MAKE_VERSION", "HPO_WHEEL_SHA256", "HPO_SDIST_SHA256"}
@@ -1368,7 +1378,7 @@ class DockerfileHarnessTest(unittest.TestCase):
     cd /opt/pineforge/bin; \
     want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
     listed="$(sed 's/^[0-9a-f]\{64\}  //' HARNESS-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
-    present="$(LC_ALL=C ls -A | grep -v '^HARNESS-SHA256SUMS$' | tr '\n' ' ' | sed 's/ $//')"; \
+    present="$(LC_ALL=C ls -A | grep -vx -e HARNESS-SHA256SUMS -e pineforge-run | tr '\n' ' ' | sed 's/ $//')"; \
     if [ "$listed" != "$want" ] || [ "$present" != "$want" ]; then \
       echo "ERROR: HARNESS-SHA256SUMS lists [${listed}] and bin/ holds [${present}]; both must be exactly [${want}]" >&2; exit 1; \
     fi; \
