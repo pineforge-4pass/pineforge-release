@@ -1146,6 +1146,48 @@ RUN --mount=type=secret,id=github_token set -eu; \
         self.assertIn('--target /opt/hpo "$wheel"', wheel)
         self.assertIn("--no-deps", wheel)
 
+    def _abi_guard(self, stage, header):
+        guards = [body for keyword, body in self.named[stage].instructions
+                  if keyword == "RUN" and "PF_ABI_VERSION" in body]
+        self.assertEqual(len(guards), 1, f"{stage} must check the installed engine ABI")
+        return guards[0].replace("/opt/pineforge/include/pineforge/pineforge.h",
+                                 shlex.quote(str(header)))
+
+    def test_vendored_harness_accepts_the_engine_2_0_0_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "pineforge.h"
+            header.write_text("#define PF_ABI_VERSION 10\n", encoding="utf-8")
+            script = self._abi_guard("release", header).replace(
+                "/opt/pineforge/bin/run_json.py", shlex.quote(str(REPO / "docker" / "run_json.py")))
+            done = subprocess.run(["sh", "-c", script], text=True, capture_output=True,
+                                  env={"PATH": os.defpath, "ENGINE_VERSION": "2.0.0"})
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("harness ABI 10 matches engine 2.0.0", done.stdout)
+
+    def test_hpo_build_requires_the_paired_version_and_engine_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "pineforge.h"
+            script = self._abi_guard("hpo", header)
+            for engine, hpo, abi, allowed in (
+                    ("2.0.0", "2.0.0", 10, True),
+                    ("2.0.0", "1.16.0", 10, False),
+                    ("2.0.0", "2.0.0", 7, False),
+                    ("2.0.0", "2.0.0", None, False),
+                    ("2.0.0-rc.1", "2.0.0rc1", 10, True),
+                    ("2.0.0-rc.1", "2.0.0", 10, False)):
+                with self.subTest(engine=engine, hpo=hpo, abi=abi):
+                    header.write_text("" if abi is None else f"#define PF_ABI_VERSION {abi}\n",
+                                      encoding="utf-8")
+                    done = subprocess.run(
+                        ["sh", "-c", script], text=True, capture_output=True,
+                        env={"PATH": os.defpath, "PINEFORGE_ENGINE_VERSION": engine,
+                             "HPO_VERSION": hpo})
+                    self.assertEqual(done.returncode, 0 if allowed else 1, done.stdout + done.stderr)
+                    if not allowed:
+                        self.assertIn(f"engine {engine} requires HPO_VERSION=", done.stderr)
+                        self.assertIn(f"(got {hpo})", done.stderr)
+                        self.assertIn("PF_ABI_VERSION=10", done.stderr)
+
     def test_reachability_follows_added_copy_edges_in_the_real_dockerfile(self):
         last_header = self.stages[-1].text.splitlines()[0] + "\n"
         native_index = next(index for index, stage in enumerate(self.stages)
