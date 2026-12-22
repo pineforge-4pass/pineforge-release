@@ -136,7 +136,7 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 | `-e PINEFORGE_INPUTS='{"Fast Length": "8"}'` | `input.*()` name → value overrides. |
 | `-e PINEFORGE_OVERRIDES='{"default_qty_value": "5"}'` | `strategy()` header overrides (`initial_capital`, `commission_value`, `pyramiding`, ...). |
 | `-e PINEFORGE_INPUT_TF`, `PINEFORGE_SCRIPT_TF` | Chart and strategy timeframe (`1`, `5`, `15`, `60`, `D`, ...). Unset input timeframe = detected from the bar timestamps; the script timeframe must be coarser than or equal to it. |
-| `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier switch (`true`/`false`, default `false`), sub-bar sample count (≥ 2, default 4) and distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). A script that declares `use_bar_magnifier = true` always runs with the bar magnifier, also when this is `false`. To run it without, change the declaration in the script. |
+| `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier: `true` switches it on, `false` off. Without the variable the script's `use_bar_magnifier` decides. The other two are the sub-bar sample count (≥ 2, default 4) and the distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). |
 | `-e PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED`, `PINEFORGE_SYMINFO`, `PINEFORGE_BENCH` (+ `_WARMUP`, `_REPEATS`) | Optional run knobs; the comments in `docker/entrypoint.sh` say what each does. |
 | `-e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json` | Other symbols' bars for `request.security` on another symbol; see [Other symbols' bars](#other-symbols-bars-pineforge_symbol_feeds). |
 
@@ -208,15 +208,34 @@ symbol), warm-up history, the merge rule and its refusals.
 
 ## Moving to 2.0.0
 
+The old version stays available as `ghcr.io/pineforge-4pass/pineforge-release:1.16.0`.
+
 **What you have to change**
 
 - Hours without days: `1700-1600` now means Monday to Friday; 1.16.0 read it as every day. If your market trades at the weekend, name the days, `1700-1600:1234567`, or write `24x7`.
 - Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`), Sunday evening is no longer part of the session.
+- These calls ran with 1.16.0 and now stop the run, with exit code 4 and an error that names the call:
+  - an order with an empty ID;
+  - an ID that waits in one direction and is called again in the other: cancel the first order, or use another ID;
+  - a size below zero in `strategy.entry` or `strategy.order`;
+  - a `qty_percent` of 0 or less, or above 100;
+  - a limit of 0 or less in a `strategy.risk` call: leave the call out if you want no limit;
+  - a requested timeframe of more than 1440 minutes: write `D`, `W` or `M`.
+- Some mistakes that 1.16.0 let pass are now refused before the run, with exit code 5, such as a `strategy.exit` without any price.
 
 **What counts differently now**
 
-- When a holiday listed in `session_holidays` has bars of its own, as on US index futures on Memorial Day, its first bar opens the next trading day. `time("D")`, daily requests and the default `ta.vwap` count both as one day.
+- Orders, margin calls and risk limits follow TradingView more closely, so trades can differ from those of 1.16.0.
+- A script that declares `use_bar_magnifier = true` runs with the bar magnifier; with 1.16.0 you had to switch it on. `-e PINEFORGE_BAR_MAGNIFIER=false` switches it off.
+- `strategy.grossloss` and `strategy.avg_losing_trade` are positive numbers.
+- `summary` in the report counts closed trades only. A position that is still open stays in the list `trades`.
 - Periods of several days, such as `"3D"`, count from the year's first trading date. On a market whose hours name all seven days, every day counts from 1 January.
+
+**New**
+
+- `market.json` takes the symbol's holidays, `"session_holidays": [20260101, 20260403]`, and days with other hours, `"session_corrections": [[20261127, "0930-1300"]]`. When a listed holiday has bars of its own, as on US index futures on Memorial Day, its first bar opens the next trading day.
+
+Every change stands in the change logs of the [engine](https://github.com/pineforge-4pass/pineforge-engine/blob/main/CHANGELOG.md) and of the [converter](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md).
 
 ## Why this repo exists
 
