@@ -53,7 +53,7 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 | `-e PINEFORGE_INPUTS='{"Fast Length": "8"}'` | `input.*()` name → value overrides. |
 | `-e PINEFORGE_OVERRIDES='{"default_qty_value": "5"}'` | `strategy()` header overrides (`initial_capital`, `commission_value`, `pyramiding`, ...). |
 | `-e PINEFORGE_INPUT_TF`, `PINEFORGE_SCRIPT_TF` | Chart and strategy timeframe (`1`, `5`, `15`, `60`, `D`, ...). Unset input timeframe = detected from the bar timestamps; the script timeframe must be coarser than or equal to it. |
-| `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier switch (`true`/`false`, default `false`), sub-bar sample count (≥ 2, default 4) and distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). |
+| `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier switch (`true`/`false`, default `false`), sub-bar sample count (≥ 2, default 4) and distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). A script that declares `use_bar_magnifier = true` always runs with the bar magnifier, also when this is `false`. To run it without, change the declaration in the script. |
 | `-e PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED`, `PINEFORGE_SYMINFO`, `PINEFORGE_BENCH` (+ `_WARMUP`, `_REPEATS`) | Optional run knobs; the comments in `docker/entrypoint.sh` say what each does. |
 | `-e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json` | Other symbols' bars for `request.security` on another symbol; see [Other symbols' bars](#other-symbols-bars-pineforge_symbol_feeds). |
 
@@ -122,6 +122,22 @@ docker run --rm \
 The engine's [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
 has the full contract: bar close times (`time_close` for a session-bound
 symbol), warm-up history, the merge rule and its refusals.
+
+## Moving to 2.0.0
+
+**What you have to change**
+
+- Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`), Sunday evening is no longer part of the session.
+
+**Known differences**
+
+- When two or more arguments of one call use functions of the script that change the same array, matrix or object field, these arguments may be worked out in another order than from left to right. The values then differ, without a message. Until the next version, put each such argument into a variable of its own first, one line each.
+- When a holiday listed in `session_holidays` has bars of its own, as on US index futures on Memorial Day, `time("D")` on those bars gives the opening of the next session instead of the holiday's own.
+- While more units are held than `strategy.risk.max_position_size` allows, an entry call on that side sells the excess on TradingView. PineForge places nothing; 1.16.0 never held more than the limit through entries.
+
+**What counts differently now**
+
+- On a market whose hours name all seven days, bars of three or more days now count every day from 1 January.
 
 ## Why this repo exists
 

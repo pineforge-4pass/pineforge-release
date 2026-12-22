@@ -1537,7 +1537,7 @@ class PinnedLicenceDigestsTest(unittest.TestCase):
         "pineforge-hpo/NOTICE": "fb088c51cdd2b82f2ee6488730de8334310796f124046df9679dc1e96f744d1b",
         "pineforge-hpo/THIRD_PARTY_LICENSES/sobol_joe_kuo.txt":
             "9d10226b50eeb34be0ab06bfa3392c7bd1f04bf602f9af4343295d1fd003d0e3",
-        "pineforge-codegen/LICENSE": "5f43346a79228e0ee266ea08efc6e2106d64afa9255fc360cc329903268f720e",
+        "pineforge-codegen/LICENSE": "8217ed31c39f3a283ca7db5f475bd9f11754ada27a26bb9b2b21c01b81f0a54e",
     }
 
     def test_manifest_lists_exactly_the_pinned_digests_for_these_files(self):
@@ -1572,21 +1572,18 @@ class DispatcherModuleTest(unittest.TestCase):
 
 
 class ReadmePairRuleTest(unittest.TestCase):
-    # SHA-256 of README.md lines 266-291: the "## Pairing and prereleases" section, from its heading to the
-    # credentials line ending "no personal access tokens." (the pair rule). History: lines 196-225, then lines
-    # 215-244 after the release-flow section grew by 19 lines; narrowed to lines 211-236 (the Status
-    # note left the section and four lines above it were removed); lines 254-279 after the release-flow section
-    # gained the 43-line pre-tag source-set gate; lines 266-291 after that gate gained its 12-line npm step. The prerelease spelling rule changed the
-    # prerelease bullet, which now names only the release-candidate form the publish workflow accepts; the other
-    # rule text is unchanged.
+    # SHA-256 of 26 lines of README.md: the "## Pairing and prereleases" section, from its heading to the
+    # credentials line ending "no personal access tokens." (the pair rule). The section is found by its heading,
+    # so text above it may grow.
     # A checkout in CI has no origin/main, so the rule is pinned by digest; a deliberate change of the rule changes
     # this value in the same commit.
     PAIR_RULE_SHA256 = "c126034c3081e04303688f067717a36185b594dbfbb592559980feacaa57cfd2"
 
     def test_pair_rule_section_matches_the_pinned_digest(self):
         lines = (REPO / "README.md").read_bytes().splitlines(keepends=True)
-        self.assertGreaterEqual(len(lines), 291)
-        self.assertEqual(hashlib.sha256(b"".join(lines[265:291])).hexdigest(), self.PAIR_RULE_SHA256)
+        self.assertEqual(lines.count(b"## Pairing and prereleases\n"), 1)
+        start = lines.index(b"## Pairing and prereleases\n")
+        self.assertEqual(hashlib.sha256(b"".join(lines[start:start + 26])).hexdigest(), self.PAIR_RULE_SHA256)
 
 
 if __name__ == "__main__":
