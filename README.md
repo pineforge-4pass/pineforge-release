@@ -153,7 +153,7 @@ variables listed under [Why this repo exists](#why-this-repo-exists)):
 
 ```
 docker inspect --format '{{ index .Config.Labels "io.pineforge.engine.version" }} {{ index .Config.Labels "io.pineforge.codegen.version" }}' \
-  ghcr.io/pineforge-4pass/pineforge-release:latest      # e.g. "1.0.0 1.0.0"
+  ghcr.io/pineforge-4pass/pineforge-release:latest      # engine and converter, always the same version
 ```
 
 ### Other symbols' bars (`PINEFORGE_SYMBOL_FEEDS`)
@@ -180,7 +180,7 @@ docker run --rm \
   -v $(pwd)/btcusdt-240.csv:/in/ohlcv.csv:ro \
   -v $(pwd)/symbols:/in/symbols:ro \
   -e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json \
-  ghcr.io/pineforge-4pass/pineforge-release:1.3.0 > report.json
+  ghcr.io/pineforge-4pass/pineforge-release > report.json
 ```
 
 - A key is the exact string the script passes at run time, exchange prefix and
@@ -401,10 +401,9 @@ only.
 
 ## Offline runtime and TLS
 
-The 1.10.0 image uses Debian 13 (trixie), with the glibc 2.41 family and GCC 14.
+From 1.10.0 on the image uses Debian 13 (trixie), with the glibc 2.41 family and GCC 14.
 This runtime floor supplies `__isoc23_strtol`, required by the immutable amd64
-engine library; bookworm's glibc 2.36 cannot load that library. Engine, codegen
-and HPO remain at 1.10.0, with unchanged producer artifact SHA-256 pins.
+engine library; bookworm's glibc 2.36 cannot load that library.
 The engine asset triples remain `linux-x86_64` and `linux-aarch64`.
 
 The image is offline by design. The [backtest entrypoint](docker/entrypoint.sh)
