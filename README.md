@@ -6,40 +6,123 @@ runtime **plus** the bundled [`pineforge-codegen`](https://pypi.org/project/pine
 transpiler. Run a `.pine` file in, get trades out — no hosted API, source never
 leaves the box.
 
-```
-docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
+## See a backtest
+
+All you need is [Docker](https://docs.docker.com/get-docker/). Copy this block into a
+terminal (on Windows, see [below](#on-windows-and-on-a-mac)). It makes a folder,
+fetches an example strategy and a week of prices from our
+[tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial),
+runs the backtest and prints the result. The first run also downloads the image.
+
+```bash
+mkdir -p pineforge-try && cd pineforge-try
+curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/btcusdt_15m_7d.csv
 docker run --rm \
   -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
   ghcr.io/pineforge-4pass/pineforge-release > report.json
+grep -o '"summary":{[^}]*}' report.json
 ```
 
-- **`strategy.pine`** — a PineScript v6 strategy (`//@version=6`; any other
-  version is rejected with exit code 5).
+The last line shows the number of trades, the wins and losses, the net profit and the
+largest drawdown. `report.json` holds the rest: every trade with its prices, the
+statistics and the equity curve.
+
+## Run your own script
+
+Put your own two files into that folder, under the same names, and give the
+`docker run` command again.
+
+- **`strategy.pine`** — a PineScript v6 strategy (`//@version=6`). Any other version is
+  refused with exit code 5. Open an older script in TradingView's Pine Editor, convert
+  it to version 6 there, save it and run it again.
 - **`ohlcv.csv`** — a header row `timestamp,open,high,low,close,volume`, then one
-  bar per row; `timestamp` is UNIX milliseconds (UTC).
+  bar per row; `timestamp` is UNIX milliseconds (UTC). A file from TradingView's
+  "Download chart data" works as it is: show the volume on the chart before you export
+  it, and choose either UNIX timestamps or dates with a time for the time column.
 - **stdout** is the JSON report (`summary`, `trades`, `metrics`, `equity_curve`,
   `fingerprint`, ...); progress lines go to stderr, so the redirect above stays clean.
 
-A minimal strategy to try it with (any hourly or daily OHLCV file works):
+To find out whether a script is accepted, you need no prices:
 
-```pine
-//@version=6
-strategy("EMA cross", overlay=true)
-fast = ta.ema(close, 9)
-slow = ta.ema(close, 21)
-if ta.crossover(fast, slow)
-    strategy.entry("L", strategy.long)
-if ta.crossunder(fast, slow)
-    strategy.close("L")
+```bash
+docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  ghcr.io/pineforge-4pass/pineforge-release > /dev/null
 ```
 
+If something in it is refused, this prints an error with the reason. If there is no
+error, the script is accepted.
+
+## Say which market it is
+
+Unless you say otherwise, the image counts prices in steps of 0.01 and takes a market
+that is open around the clock, in UTC. That fits some coins. It doesn't fit a currency
+pair: a fill at 1.08435 would be booked at 1.08. When your prices lie between two such
+steps, the run tells you so. Write the facts of your market into a small file,
+`market.json`, and name it in the command. For EURUSD:
+
+```json
+{"mintick": 0.00001, "session": "1700-1700", "timezone": "America/New_York"}
 ```
-jq '.summary' report.json      # total_trades, wins, losses, net_pnl, max_drawdown, ...
+
+```bash
+docker run --rm \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
+  -v "$PWD/market.json:/in/market.json:ro" \
+  -e PINEFORGE_SYMINFO=/in/market.json \
+  ghcr.io/pineforge-4pass/pineforge-release > report.json
 ```
+
+| Market | `market.json` |
+|--------|---------------|
+| A future, such as ES | `{"mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
+| A US share, such as AAPL | `{"mintick": 0.01, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
+| A coin, such as BTCUSDT | `{"mintick": 0.01, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
+
+- `mintick` is the smallest step of the price.
+- `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
+- `mincontract` is the smallest number of units an order can have.
+- `session` holds the trading hours, in the local time of `timezone`. Hours without
+  days mean Monday to Friday.
+
+TradingView shows these values in the symbol's information window. The engine's page
+has [all fields](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md#instrument-metadata-pineforge_syminfo).
+
+## On Windows and on a Mac
+
+Install [Docker Desktop](https://docs.docker.com/desktop/) and start it. On a Mac, the
+commands on this page then work in the Terminal as they stand. On Windows, open
+PowerShell in an empty folder. There the first block reads:
+
+```powershell
+curl.exe -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+curl.exe -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/btcusdt_15m_7d.csv
+docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" ghcr.io/pineforge-4pass/pineforge-release | Set-Content report.json
+(Select-String '"summary":\{[^}]*\}' report.json).Matches.Value
+```
+
+Put the other commands into one line as well, without the `\` at the line ends. Write
+`| Set-Content report.json` for `> report.json`, and `> $null` for `> /dev/null`: with a
+plain `>`, Windows PowerShell saves the report in a form that many programs can't read.
+
+## Find better inputs, ask a question
+
+- The image also holds our optimiser,
+  [`pineforge-hpo`](https://github.com/pineforge-4pass/pineforge-hpo). It runs a script
+  with many values for its inputs. The first step is
+  `docker run --rm ghcr.io/pineforge-4pass/pineforge-release hpo compile --help`.
+- A script that is refused, a result that differs from TradingView, or a question this
+  page leaves open: [write to us](https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose).
+
+## Versions and settings
 
 `latest` is the newest stable release; pin one with `:X.Y.Z` (see
-[Image tags](#image-tags)). The image is multi-arch (`linux/amd64`, `linux/arm64`).
+[Image tags](#image-tags)). Docker keeps the image it has fetched once;
+`docker pull ghcr.io/pineforge-4pass/pineforge-release` gets the newest. The image is
+multi-arch (`linux/amd64`, `linux/arm64`).
 
 ### Knobs, modes and exit codes
 
@@ -127,17 +210,13 @@ symbol), warm-up history, the merge rule and its refusals.
 
 **What you have to change**
 
+- Hours without days: `1700-1600` now means Monday to Friday; 1.16.0 read it as every day. If your market trades at the weekend, name the days, `1700-1600:1234567`, or write `24x7`.
 - Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`), Sunday evening is no longer part of the session.
-
-**Known differences**
-
-- When two or more arguments of one call use functions of the script that change the same array, matrix or object field, these arguments may be worked out in another order than from left to right. The values then differ, without a message. Until the next version, put each such argument into a variable of its own first, one line each.
-- When a holiday listed in `session_holidays` has bars of its own, as on US index futures on Memorial Day, `time("D")` on those bars gives the opening of the next session instead of the holiday's own.
-- While more units are held than `strategy.risk.max_position_size` allows, an entry call on that side sells the excess on TradingView. PineForge places nothing; 1.16.0 never held more than the limit through entries.
 
 **What counts differently now**
 
-- On a market whose hours name all seven days, bars of three or more days now count every day from 1 January.
+- When a holiday listed in `session_holidays` has bars of its own, as on US index futures on Memorial Day, its first bar opens the next trading day. `time("D")`, daily requests and the default `ta.vwap` count both as one day.
+- Periods of several days, such as `"3D"`, count from the year's first trading date. On a market whose hours name all seven days, every day counts from 1 January.
 
 ## Why this repo exists
 
