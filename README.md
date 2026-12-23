@@ -29,6 +29,10 @@ The last line shows the number of trades, the wins and losses, the net profit an
 largest drawdown. `report.json` holds the rest: every trade with its prices, the
 statistics and the equity curve.
 
+A container started with `--read-only` needs a folder on a disk, because a run writes
+its temporary files there and refuses a folder in memory such as `--tmpfs /tmp`. Add
+`--mount type=volume,dst=/var/tmp -e TMPDIR=/var/tmp`.
+
 ## Run your own script
 
 Put your own two files into that folder, under the same names, and give the
