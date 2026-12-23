@@ -61,14 +61,14 @@ error, the script is accepted.
 
 ## Say which market it is
 
-Unless you say otherwise, the image counts prices in steps of 0.01 and takes a market
-that is open around the clock, in UTC. That fits some coins. It doesn't fit a currency
+Unless you say otherwise, the image counts prices in steps of 0.01 and takes a coin
+that trades around the clock, in UTC. That fits some coins. It doesn't fit a currency
 pair: a fill at 1.08435 would be booked at 1.08. When your prices lie between two such
 steps, the run tells you so. Write the facts of your market into a small file,
 `market.json`, and name it in the command. For EURUSD:
 
 ```json
-{"mintick": 0.00001, "session": "1700-1700", "timezone": "America/New_York"}
+{"type": "forex", "mintick": 0.00001, "session": "1700-1700", "timezone": "America/New_York"}
 ```
 
 ```bash
@@ -82,10 +82,17 @@ docker run --rm \
 
 | Market | `market.json` |
 |--------|---------------|
-| A future, such as ES | `{"mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
-| A US share, such as AAPL | `{"mintick": 0.01, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
-| A coin, such as BTCUSDT | `{"mintick": 0.01, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
+| A future, such as ES | `{"type": "futures", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
+| A gold future, such as GC | `{"type": "futures", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
+| A US share, such as AAPL | `{"type": "stock", "mintick": 0.01, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
+| A coin, such as BTCUSDT | `{"type": "crypto", "mintick": 0.01, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
 
+- `type` is the kind of market, the word that a script reads in `syminfo.type`. Every
+  market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
+  is traded as a CFD is `"cfd"`. Everything else is written as its own kind: `"stock"`,
+  `"fund"`, `"dr"` (a depositary receipt), `"futures"`, `"forex"` or `"index"`. So
+  `syminfo.type == "crypto"` is true for a perpetual contract, too. Without `type` a
+  script reads `"crypto"`.
 - `mintick` is the smallest step of the price.
 - `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
 - `mincontract` is the smallest number of units an order can have.
@@ -101,7 +108,8 @@ docker run --rm \
   up to which it applies, the next step, and so on, for example
   `"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without it, `mintick` is the only step.
 
-TradingView shows these values in the symbol's information window. The engine's page
+For `type` use the words above. TradingView shows the other values in the symbol's
+information window. The engine's page
 has [all fields](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md#instrument-metadata-pineforge_syminfo).
 
 ## On Windows and on a Mac
@@ -156,7 +164,7 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Success (JSON report on stdout, C++ in transpile-only mode, or empty build-only stdout). |
-| `2` | A required input mount is missing or the mounted C++ is refused for lack of a matching `PINEFORGE_STRATEGY_CPP_SHA256`. |
+| `2` | A required input mount is missing, a setting is refused at the start, or the mounted C++ is refused for lack of a matching `PINEFORGE_STRATEGY_CPP_SHA256`. |
 | `3` | The generated C++ failed to compile, or copying the mounted C++ or binding the request-feed inventory failed. |
 | `4` | A backtest, compile-guard or build-only request/manifest failure; a structured `{"engine":"pineforge","error":"...","code":"<code>","args":{...}}` is printed on stdout (for example when `PINEFORGE_SCRIPT_TF` is finer than `PINEFORGE_INPUT_TF`). |
 | `5` | The transpile failed (unsupported construct, syntax error or a script that is not PineScript v6). |
@@ -207,9 +215,11 @@ docker run --rm \
   only a `1` request.
 - `syminfo` is the symbol's catalog object: its `type`, `timezone`, `session`,
   `currency` and `mintick` are what `syminfo.*` reads inside the request.
+  `type` takes [the same words](#say-which-market-it-is) as the chart's.
   A market with days off takes `session_holidays` and `session_corrections` here, too.
-- The chart must be its own input (`PINEFORGE_SCRIPT_TF` unset or equal to the
-  input timeframe). Symbol and feed counts are unlimited by default; `PINEFORGE_MAX_SYMBOL_FEEDS` limits both counts (0 = unlimited), and `PINEFORGE_TV_COMPAT` supplies a default limit of 256 when no explicit limit is set.
+- The chart can be its own input or be cut from finer bars (`PINEFORGE_SCRIPT_TF` above
+  the input timeframe). The number of symbols and of feeds has no limit unless you set
+  one: `PINEFORGE_MAX_SYMBOL_FEEDS=N` allows N of each, and `0` means no limit.
 - An index or feed the harness cannot install fails the run before it starts:
   exit `4`, one `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused","args":{"reason":"..."}}` line (for example, a harness refusal).
 - What was installed is recorded as `applied_runtime.symbol_feeds`, so the
@@ -228,6 +238,7 @@ The old version stays available as `ghcr.io/pineforge-4pass/pineforge-release:1.
 
 - Hours without days: `1700-1600` now means Monday to Friday; 1.16.0 read it as every day. If your market trades at the weekend, name the days, `1700-1600:1234567`, or write `24x7`.
 - Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`), Sunday evening is no longer part of the session.
+- The variable `PINEFORGE_TV_COMPAT` is gone. A run that still sets it stops with exit code 2, and the error names the three settings to give in its place.
 - These calls ran with 1.16.0 and now stop the run, with exit code 4 and an error that names the call:
   - an order with an empty ID;
   - an ID that waits in one direction and is called again in the other: cancel the first order, or use another ID;
@@ -244,6 +255,7 @@ The old version stays available as `ghcr.io/pineforge-4pass/pineforge-release:1.
 - `strategy.grossloss` and `strategy.avg_losing_trade` are positive numbers.
 - `summary` in the report counts closed trades only. A position that is still open stays in the list `trades`.
 - Periods of several days, such as `"3D"`, count from the year's first trading date. On a market whose hours name all seven days, every day counts from 1 January.
+- Gold, crude oil and other markets with the hours `1800-1700`: the day and every bar count from 18:00, where trading starts. 1.16.0 counted from 17:00. If you want days from 17:00, write `1700-1700`.
 
 **New**
 
