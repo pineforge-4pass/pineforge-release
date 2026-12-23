@@ -39,7 +39,7 @@ A check's name is the job `name:` when set, else the job key. **REQUIRED** check
 - `python-test.yml` `authz` — **REQUIRED**; lets only our own events and same-repo PRs from write-access authors or allowlisted bots run; refuses forks and `pull_request_target`.
 - `changes` — detects a documentation-only PR; skipped on a draft PR.
 - `fingerprint-canonical` — `python3 tests/test_fingerprint_canonical.py` (needs `node`): fingerprint canonicalization of `docker/run_json.py`.
-- `release-rules` — `python3 -m unittest discover -s tests -p 'test_release_*.py' -v`, after fetching two published HPO wheels (sha256-checked): release rules, workflows, receipts, Dockerfile, sources.
+- `release-rules` — `python3 -m unittest discover -s tests -p 'test_release_*.py' -v`, after fetching two published HPO wheels (sha256-checked): release rules, workflows, receipts, Dockerfile, sources; then `python3 -m unittest discover -s tools/release-dry-run -p 'test_wfrun.py' -v` (the replay runner's own regressions).
 - `description-renderer` — `python3 -m unittest discover -s tests -p 'test_repo_descriptions.py' -v`.
 - `release-ready-replay` — `python3 tools/release-dry-run/dry_run.py --ready`: candidate, finalizer and receipt graph replayed on fixtures, no network.
 - `release/ready` (job key `release-ready`) — **REQUIRED**; always runs; needs `authz` and `changes` green and the four suites above all `success` (all `skipped` only for a documentation-only PR). A draft PR leaves it red until ready for review.
@@ -64,7 +64,6 @@ A check's name is the job `name:` when set, else the job key. **REQUIRED** check
 ### b. Local-only checks (not run by CI)
 - `PINEFORGE_SINK_TEST_IMAGE=<image> python3 -m unittest discover -s tests -p 'test_release_sink_image.py' -v` — sink converter in an already built image (needs docker; `PINEFORGE_SINK_TEST_PLATFORM` picks `linux/amd64` or `linux/arm64`). CI runs only its fixture-integrity class; the image class skips. Run it when you change `docker/pineforge_sink_to_json.py`, `docker/pf_sink.py` or `tests/fixtures/sink-vectors/`.
 - `PINEFORGE_POLICY_TEST_IMAGE=<image> python3 -m unittest discover -s tests -p 'test_release_guard_policy.py' -v` — layer 2 (image file, label and pin agree). CI skips it: "a skipped layer 2 is NOT a pass of the PR". Run it when you change `docker/GUARD-POLICY-SETS.pin`, the Dockerfile's guard-policy step or its label.
-- `python3 -m unittest discover -s tools/release-dry-run -p 'test_wfrun.py' -v` — regressions of the replay runner (requirements: `tools/release-dry-run/README.md`, "Run"); no workflow runs it. Run it when you change `tools/release-dry-run/`.
 - `python3 tools/release-dry-run/wfrun.py --help` — runs one job of any workflow file locally against shims (dummy secrets, nothing sent to a real service; `uses:` publish steps only logged): use it to try a workflow change instead of dispatching the workflow.
 - `python3 tools/release-dry-run/dry_run.py --historical --checkout <pre-binding-checkout> --metadata-action <prepared>` — replay of old workflow snapshots, audit only; never part of a normal change.
 

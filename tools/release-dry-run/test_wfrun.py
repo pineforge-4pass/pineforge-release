@@ -17,6 +17,9 @@ import wfrun
 sys.path.insert(0, str(Path(__file__).resolve().parents[2] / "scripts"))
 import release_pair as rp  # noqa: E402
 
+# The job that notifies the consumers: one leg for each delivery the finalizer plans.
+FINALIZER = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "release-finalize.yml"
+
 
 class ExpressionTest(unittest.TestCase):
     def evaluate(self, expression, context=None):
@@ -66,30 +69,48 @@ class ExpressionTest(unittest.TestCase):
 
 
 class EnvironmentTest(unittest.TestCase):
+    # The two steps of the finalizer's notify-consumers job that a dry run executes: the check of the
+    # job's target repository, and the App token scoped to it. The job's other steps read the hub's
+    # releases and send the dispatch from Python over HTTP, which the shims do not model.
+    GUARD = "Require one configured consumer repository"
+    MINT = "Mint App token (scoped to one target)"
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory(prefix="wfrun-regression-")
         self.addCleanup(self.temp.cleanup)
         self.root = Path(self.temp.name)
         self.state = self.root / "state"
         self.state.mkdir()
-        self.workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "publish.yml"
 
     # Target configuration the consumer job must refuse (the missing one leaves the secret out).
     BAD_TARGETS = (("missing", None), ("empty", ""), ("owner/path", "fixture/target"),
                    ("multiline", "fixture\ntarget"))
 
-    def notify(self, consumer, secret=None, *, prerelease="false", **kwargs):
-        """One notify-consumers leg of a publish run whose prerelease output is PRERELEASE (None: not given)."""
-        matrix = {"consumer": consumer}
-        if secret:
-            matrix["repository_secret"] = secret
-        ref = "refs/tags/v1.0.0-rc.1" if prerelease == "true" else "refs/tags/v1.0.0"
-        return wfrun.run_job(self.workflow, "notify-consumers", event={"ref": ref},
-                             repo="pineforge-4pass/pineforge-release", workdir=self.root, state=self.state,
-                             event_name="push", ref=ref, matrix=matrix,
-                             needs={"publish": {"result": "success",
-                                                "outputs": {} if prerelease is None else {"prerelease": prerelease}}},
-                             echo=None, **kwargs)
+    def delivery_workflow(self):
+        """The finalizer's notify-consumers job with only the GUARD and MINT steps, written to a file.
+
+        The job's condition, environment and both steps are the real ones, copied unchanged."""
+        path = self.root / "delivery.yml"
+        if not path.exists():
+            spec = wfrun.yaml.load(FINALIZER.read_text(encoding="utf-8"), Loader=wfrun.yaml.BaseLoader)
+            job = spec["jobs"]["notify-consumers"]
+            job["steps"] = [step for step in job["steps"] if step.get("name") in (self.GUARD, self.MINT)]
+            self.assertEqual([step["name"] for step in job["steps"]], [self.GUARD, self.MINT])
+            path.write_text(wfrun.yaml.safe_dump({"jobs": {"notify-consumers": job}}, width=10 ** 6),
+                            encoding="utf-8")
+        return path
+
+    def notify(self, consumer, **kwargs):
+        """The leg of the notify-consumers job for CONSUMER, after a finalizer that planned its delivery."""
+        matrix = {"consumer": consumer, "tag": "v1.0.0", "attempt": 1}
+        result = wfrun.run_job(self.delivery_workflow(), "notify-consumers", event={},
+                               repo="pineforge-4pass/pineforge-release", workdir=self.root, state=self.state,
+                               event_name="schedule", ref="refs/heads/main", matrix=matrix,
+                               needs={"finalize": {"result": "success",
+                                                   "outputs": {"deliveries": json.dumps([matrix])}}},
+                               echo=None, **kwargs)
+        self.assertFalse(result.skipped, result.text())   # a skipped leg is "ok" and proves nothing
+        return result
 
     @staticmethod
     def application_targets(value):
@@ -107,83 +128,46 @@ class EnvironmentTest(unittest.TestCase):
                                          "GOOGLE_APPLICATION_CREDENTIALS", "AWS_SECRET_ACCESS_KEY")}
         with patch.dict(os.environ, poison):
             self.assertFalse(set(poison) & set(wfrun.clean_env()))
-            for consumer, secret in (("hosted", "RELEASE_HOSTED_MCP_REPOSITORY"),
-                                     ("application", "RELEASE_APPLICATION_REPOSITORY")):
-                result = self.notify(consumer, secret)
+            for consumer in ("hosted", "application"):
+                result = self.notify(consumer)
                 self.assertTrue(result.ok, result.text())
                 self.assertNotIn(marker, result.text())
-        dispatches = [entry for entry in self.actions() if entry.get("action") == "dispatch"]
-        self.assertEqual([entry["repo"] for entry in dispatches],
+        # The token is scoped to the one target the job's environment names; the dispatch itself is
+        # sent by scripts/release_pipeline.py with that token, so the mint is the call recorded here.
+        mints = [entry for entry in self.actions() if entry.get("tool") == "actions/create-github-app-token"]
+        self.assertEqual([entry["repositories"] for entry in mints],
                          ["release-fixture-hosted", "release-fixture-application"])
-        self.assertTrue(all(entry["hostname"] == "github.com" for entry in dispatches))
+        self.assertTrue(all(entry["owner"] == "pineforge-4pass"
+                            and entry["github_api_url"] == "https://api.github.com" for entry in mints))
 
     def test_missing_configuration_is_not_filled_from_environment(self):
         with patch.dict(os.environ, wfrun.DUMMY_REPOSITORY_SECRETS):
-            result = self.notify("hosted", "RELEASE_HOSTED_MCP_REPOSITORY", repository_secrets={})
+            result = self.notify("hosted", repository_secrets={})
         self.assertFalse(result.ok)
-        self.assertEqual(result.failed_step, "Require one configured consumer repository")
+        self.assertEqual(result.failed_step, self.GUARD)
         self.assertFalse(self.actions())
         self.assertTrue(self.notify("offline", repository_secrets={}).ok)
 
-    def test_application_on_a_prerelease_is_withheld_whatever_its_target(self):
-        for label, value in (("configured", "release-fixture-application"), *self.BAD_TARGETS):
-            with self.subTest(target=label):
-                result = self.notify("application", "RELEASE_APPLICATION_REPOSITORY", prerelease="true",
-                                     repository_secrets=self.application_targets(value))
-                self.assertTrue(result.ok, result.text())
-                self.assertEqual(result.steps["notify"]["outputs"], {"dispatch": "false"})
-                self.assertEqual(result.log.count(f"   | {dry_run.HANDOFF}"), 1)
-                for step in ("Require one configured consumer repository", "Mint App token (scoped to one target)",
-                             "Dispatch pineforge-release to consumer"):
-                    self.assertTrue(any(line.startswith(f"-- skip  : {step}") for line in result.log), step)
-        self.assertFalse(self.actions())   # no App token, no dispatch, for any target
-
-    def test_stable_application_with_a_bad_target_still_fails_before_the_token(self):
+    def test_application_with_a_bad_target_still_fails_before_the_token(self):
         for label, value in self.BAD_TARGETS:
             with self.subTest(target=label):
-                result = self.notify("application", "RELEASE_APPLICATION_REPOSITORY",
-                                     repository_secrets=self.application_targets(value))
+                result = self.notify("application", repository_secrets=self.application_targets(value))
                 self.assertFalse(result.ok)
-                self.assertEqual(result.failed_step, "Require one configured consumer repository")
-                self.assertEqual(result.steps["notify"]["outputs"], {"dispatch": "true"})
-        self.assertFalse(self.actions())
-
-    def test_prerelease_still_reaches_offline_and_hosted_and_hosted_still_needs_its_target(self):
-        for consumer, secret in (("offline", None), ("hosted", "RELEASE_HOSTED_MCP_REPOSITORY")):
-            with self.subTest(consumer=consumer):
-                result = self.notify(consumer, secret, prerelease="true")
-                self.assertTrue(result.ok, result.text())
-                self.assertEqual(result.steps["notify"]["outputs"], {"dispatch": "true"})
-        dispatches = [entry for entry in self.actions() if entry.get("action") == "dispatch"]
-        self.assertEqual([entry["repo"] for entry in dispatches], ["pineforge-backtest-mcp", "release-fixture-hosted"])
-        self.assertTrue(all(entry["body"]["client_payload"]["prerelease"] is True for entry in dispatches))
-        broken = self.notify("hosted", "RELEASE_HOSTED_MCP_REPOSITORY", prerelease="true", repository_secrets={})
-        self.assertFalse(broken.ok)
-        self.assertEqual(broken.failed_step, "Require one configured consumer repository")
-
-    def test_malformed_flags_fail_before_any_token_for_every_consumer(self):
-        for consumer, secret in (("offline", None), ("hosted", "RELEASE_HOSTED_MCP_REPOSITORY"),
-                                 ("application", "RELEASE_APPLICATION_REPOSITORY")):
-            for flag in (None, "", "True", "yes", "null", "true\nfalse"):
-                with self.subTest(consumer=consumer, flag=flag):
-                    result = self.notify(consumer, secret, prerelease=flag)
-                    self.assertFalse(result.ok)
-                    self.assertEqual(result.failed_step, "Decide consumer notification")
-                    self.assertEqual(result.steps["notify"]["outputs"], {})
+                self.assertEqual(result.failed_step, self.GUARD)
         self.assertFalse(self.actions())
 
     def test_dispatch_condition_is_evaluated_by_the_runner(self):
-        spec = wfrun.yaml.load(self.workflow.read_text(encoding="utf-8"), Loader=wfrun.yaml.BaseLoader)
-        steps = {step["name"]: step for step in spec["jobs"]["notify-consumers"]["steps"]}
-        self.assertEqual(next(iter(steps)), "Decide consumer notification")
-        for name in ("Require one configured consumer repository", "Mint App token (scoped to one target)",
-                     "Dispatch pineforge-release to consumer"):
-            with self.subTest(step=name):
-                condition = steps[name]["if"]
-                for value, expected in (("true", True), ("false", False), ("", False)):
-                    context = {"steps": {"notify": {"outputs": {"dispatch": value}}}}
-                    self.assertIs(wfrun.evaluate_if(condition, context), expected)
-                self.assertIs(wfrun.evaluate_if(condition, {"steps": {}}), False)
+        """The legs run only after a finalizer that succeeded and planned at least one delivery."""
+        spec = wfrun.yaml.load(FINALIZER.read_text(encoding="utf-8"), Loader=wfrun.yaml.BaseLoader)
+        condition = spec["jobs"]["notify-consumers"]["if"]
+        plan = json.dumps([{"consumer": "offline", "tag": "v1.0.0", "attempt": 1}])
+        for result, deliveries, expected in (("success", plan, True), ("success", "[]", False),
+                                             ("failure", plan, False), ("skipped", plan, False),
+                                             ("cancelled", plan, False)):
+            with self.subTest(finalize=result, deliveries=deliveries):
+                context = {"needs": {"finalize": {"result": result, "outputs": {"deliveries": deliveries}}}}
+                self.assertIs(wfrun.evaluate_if(condition, context), expected)
+        self.assertIs(wfrun.evaluate_if(condition, {"needs": {}}), False)
 
     def test_credential_overrides_are_refused(self):
         with self.assertRaises(ValueError):
@@ -269,115 +253,61 @@ class EnvironmentTest(unittest.TestCase):
 
 
 class FanoutContractTest(unittest.TestCase):
-    """Execute the real consumer shell through the same fanout as the five worlds."""
-
-    def setUp(self):
-        temp = tempfile.TemporaryDirectory(prefix="fanout-contract-")
-        self.addCleanup(temp.cleanup)
-        opts = SimpleNamespace(out=Path(temp.name),
-                               checkout=Path(__file__).resolve().parents[2],
-                               metadata_action=None, verbose=False, describe="contract fixture")
-        self.world = dry_run.World("contract", opts, [])
-        self.addCleanup(self.world.transcript.close)
-        self.published = dry_run.Result(wfrun.JobResult(True, outputs={"prerelease": "true"}), [])
-
-    def fanout(self, old=None, new=None):
-        work = self.world.clone("refs/heads/main")
-        workflow = work / ".github/workflows/publish.yml"
-        if old is not None:
-            text = workflow.read_text()
-            self.assertEqual(text.count(old), 1)
-            workflow.write_text(text.replace(old, new))
-        return self.world.fanout(self.published, "v1.0.0-rc.1", work=work)
+    """What the finalizer's notify-consumers job promises for the whole fan-out."""
 
     def test_failure_policy_requires_explicit_false_before_any_consumer(self):
-        for replacement in ("      fail-fast: true\n", ""):
-            with self.subTest(replacement=replacement):
-                before = (self.world.state / "actions.jsonl").read_bytes()
-                with self.assertRaisesRegex(RuntimeError, "fail-fast"):
-                    self.fanout("      fail-fast: false\n", replacement)
-                self.assertEqual((self.world.state / "actions.jsonl").read_bytes(), before)
-
-    def test_fanout_asserts_typed_nested_dispatch_body(self):
-        result = self.fanout()
-        self.assertTrue(self.world.fanout_matches(result, "1.0.0-rc.1", True), result.text())
-        for call in result.calls(tool="gh", action="dispatch"):
-            self.assertEqual(call.get("body"), {"event_type": "pineforge-release", "client_payload": {
-                "release_version": "1.0.0-rc.1", "prerelease": True, "run_id": 4242}})
-            self.assertIs(type(call["body"]["client_payload"]["prerelease"]), bool)
-            self.assertIs(type(call["body"]["client_payload"]["run_id"]), int)
-
-    def test_raw_prerelease_and_run_id_are_detected(self):
-        self.assertTrue(self.world.fanout_matches(self.fanout(), "1.0.0-rc.1", True))
-        for field in ("prerelease", "run_id"):
-            with self.subTest(field=field):
-                result = self.fanout(f'-F "client_payload[{field}]=', f'-f "client_payload[{field}]=')
-                self.assertTrue(result.ok, result.text())
-                self.assertFalse(self.world.fanout_matches(result, "1.0.0-rc.1", True))
-                for call in result.calls(tool="gh", action="dispatch"):
-                    self.assertIs(type(call["body"]["client_payload"][field]), str)
-
-    def stable_fanout(self):
-        published = dry_run.Result(wfrun.JobResult(True, outputs={"prerelease": "false"}), [])
-        return self.world.fanout(published, "v1.0.0", work=self.world.clone("refs/heads/main"))
-
-    def test_a_prerelease_leaves_the_application_out_and_a_stable_release_does_not(self):
-        prerelease, stable = self.fanout(), self.stable_fanout()
-        self.assertEqual(len(prerelease.notify), len(dry_run.CONSUMERS))   # all three legs stay visible
-        self.assertEqual([call["repo"] for call in prerelease.calls(tool="gh", action="dispatch")],
-                         list(dry_run.CONSUMERS[:-1]))
-        self.assertEqual([call["repositories"] for call in prerelease.calls(tool="actions/create-github-app-token")],
-                         list(dry_run.CONSUMERS[:-1]))
-        self.assertTrue(prerelease.ok and self.world.withheld(prerelease.notify[-1]), prerelease.text())
-        self.assertEqual([call["repo"] for call in stable.calls(tool="gh", action="dispatch")],
-                         list(dry_run.CONSUMERS))
-        self.assertTrue(self.world.fanout_matches(prerelease, "1.0.0-rc.1", True), prerelease.text())
-        self.assertFalse(self.world.fanout_matches(prerelease, "1.0.0-rc.1", False))
-        self.assertTrue(self.world.fanout_matches(stable, "1.0.0", False), stable.text())
-        self.assertFalse(self.world.fanout_matches(stable, "1.0.0", True))
-
-    def test_oracle_rejects_an_application_dispatch_on_a_prerelease(self):
-        # Only the decision's first condition changes: every guard stays, so the whole run is green.
-        result = self.fanout(dry_run.DECISION_CONJUNCTION, dry_run.DECISION_MUTANT)
-        self.assertTrue(result.ok, result.text())
-        self.assertEqual([call["repo"] for call in result.calls(tool="gh", action="dispatch")],
-                         list(dry_run.CONSUMERS))
-        self.assertFalse(self.world.fanout_matches(result, "1.0.0-rc.1", True))
+        """One consumer's failure must not cancel the others: GitHub's default is true, so false is explicit."""
+        spec = wfrun.yaml.load(FINALIZER.read_text(encoding="utf-8"), Loader=wfrun.yaml.BaseLoader)
+        self.assertEqual(spec["jobs"]["notify-consumers"]["strategy"].get("fail-fast"), "false")
 
 
 class SyntheticEditTest(unittest.TestCase):
-    """The harness edits copies of the real workflow only where it finds exactly one target."""
+    """The harness edits copies of a workflow only where it finds exactly one target.
 
-    @classmethod
-    def setUpClass(cls):
-        workflow = Path(__file__).resolve().parents[2] / ".github" / "workflows" / "publish.yml"
-        cls.text = workflow.read_text(encoding="utf-8")
+    The sample has the shape the replay's mutants edit: a step that decides and two steps that run
+    only behind its guard. The helpers match text, so the sample needs no real workflow."""
+
+    GUARD = "        if: steps.decide.outputs.go == 'true'\n"
+    CONJUNCTION = '[ "$FIRST" = x ] && [ "$SECOND" = true ]'
+    MUTANT = '[ "$FIRST" = x ] && [ "$SECOND" = never ]'
+    TEXT = ("jobs:\n"
+            "  fanout:\n"
+            "    steps:\n"
+            "      - name: Decide\n"
+            "        id: decide\n"
+            "        run: |\n"
+            "          if " + CONJUNCTION + "; then echo go=false; else echo go=true; fi\n"
+            "      - name: Send\n"
+            + GUARD +
+            "        run: echo send\n"
+            "      - name: Report\n"
+            + GUARD +
+            "        run: echo report\n")
 
     def test_the_dispatch_guard_is_rewritten_in_place_not_duplicated(self):
-        edited = dry_run.replace_in_step(self.text, dry_run.DISPATCH_STEP, dry_run.DISPATCH_GUARD,
-                                         "        if: false\n", "a skipped dispatch")
-        step = edited[edited.index(f"- name: {dry_run.DISPATCH_STEP}"):]
+        edited = dry_run.replace_in_step(self.TEXT, "Send", self.GUARD, "        if: false\n", "a skipped send")
+        step = edited[edited.index("- name: Send"):edited.index("- name: Report")]
         self.assertEqual(step.count("\n        if:"), 1)
         self.assertEqual(step.count("\n        if: false\n"), 1)
-        self.assertEqual(edited.count(dry_run.DISPATCH_GUARD), self.text.count(dry_run.DISPATCH_GUARD) - 1)
+        self.assertEqual(edited.count(self.GUARD), self.TEXT.count(self.GUARD) - 1)
 
     def test_the_decision_mutant_changes_only_its_conjunction(self):
-        edited = dry_run.replace_in_step(self.text, dry_run.DECISION_STEP, dry_run.DECISION_CONJUNCTION,
-                                         dry_run.DECISION_MUTANT, "an application dispatch")
-        self.assertEqual(edited.count(dry_run.DECISION_MUTANT), 1)
-        self.assertEqual(edited.count(dry_run.DECISION_CONJUNCTION), 0)
-        self.assertEqual(edited.count(dry_run.DISPATCH_GUARD), self.text.count(dry_run.DISPATCH_GUARD))
+        edited = dry_run.replace_in_step(self.TEXT, "Decide", self.CONJUNCTION, self.MUTANT, "a decision mutant")
+        self.assertEqual(edited.count(self.MUTANT), 1)
+        self.assertEqual(edited.count(self.CONJUNCTION), 0)
+        self.assertEqual(edited.count(self.GUARD), self.TEXT.count(self.GUARD))
 
     def test_a_missing_or_repeated_target_is_a_harness_error(self):
-        for label, step, old in (("a missing step", "No such step", dry_run.DISPATCH_GUARD),
-                                 ("a missing guard", dry_run.DISPATCH_STEP, "        if: no such guard\n"),
-                                 ("a repeated target", dry_run.DISPATCH_STEP, "\n")):
+        for label, text, step, old in (("a missing step", self.TEXT, "No such step", self.GUARD),
+                                       ("a repeated step", self.TEXT + self.TEXT, "Send", self.GUARD),
+                                       ("a missing guard", self.TEXT, "Send", "        if: no such guard\n"),
+                                       ("a repeated target", self.TEXT, "Send", "\n")):
             with self.subTest(label), self.assertRaisesRegex(RuntimeError, "cannot inject"):
-                dry_run.replace_in_step(self.text, step, old, "x", "a test edit")
+                dry_run.replace_in_step(text, step, old, "x", "a test edit")
         with self.assertRaisesRegex(RuntimeError, "cannot inject"):
-            dry_run.replace_once(self.text, "no such text", "x", "a test edit")
+            dry_run.replace_once(self.TEXT, "no such text", "x", "a test edit")
         with self.assertRaisesRegex(RuntimeError, "cannot inject"):
-            dry_run.replace_once(self.text + self.text, "  notify-consumers:\n", "x", "a test edit")
+            dry_run.replace_once(self.TEXT + self.TEXT, "  fanout:\n", "x", "a test edit")
 
 
 class HermeticReplayTest(unittest.TestCase):
@@ -412,7 +342,8 @@ class HermeticReplayTest(unittest.TestCase):
             run.assert_not_called()
 
     def test_checked_target_and_arguments_use_the_real_expression_evaluator(self):
-        for version, target in (("1.5.9", ""), ("1.6.0-alpha.1", ""), ("1.6.0-beta.1", ""),
+        # Release versions are stable or X.Y.Z-rc.N; the last candidate below the hpo cutoff is 1.6.0-rc.0.
+        for version, target in (("1.5.9", ""), ("1.6.0-rc.0", ""),
                                 (rp.HPO_PAIRING_FROM, "hpo"), ("1.6.1-rc.1", "hpo")):
             with self.subTest(version=version):
                 outputs = rp.check(version, version, version, hpo=version)
