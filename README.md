@@ -303,7 +303,7 @@ is the release tag, with its `v`: `v1.0.0`).
 
 ```
 {engine, codegen, HPO} releases → existing producer events → handle-upstream.yml
-  → lockstep VERSION + tag push (App) → operator dispatch on main with tag input
+  → lockstep VERSION + tag push (App) → automatic dispatch on main with tag input
   → publish.yml: guard tag shape, existence and ancestry → build verified SHA
   → release-finalize.yml: packages + facts (stable: measured release facts; prerelease: validated main snapshot) + immutable manifest
   → release-pair (compute validates; no deployment or receipt) / pineforge-release → consumer PR → own CI + E2E → merge/deploy → served receipt
@@ -313,7 +313,7 @@ is the release tag, with its `v`: `v1.0.0`).
 - `handle-upstream.yml` — receives `repository_dispatch` from engine / codegen-oss / HPO
   (`{version, prerelease, run_id}`), applies the pairing rule, sets `VERSION`,
   commits + pushes the tag (idempotent, with half-failed-release recovery and a
-  downgrade guard). Publication then needs the operator command below.
+  downgrade guard). It then starts `publish.yml` itself, unless it recovers an older release.
 - `publish.yml` — only by dispatch on `main` with a required `tag` input:
   first checks the release tag's shape, existence and reachability from main.
   It checks out the verified commit SHA, checks the pair, waits for upstream
@@ -329,7 +329,7 @@ is the release tag, with its `v`: `v1.0.0`).
 - `release-reconcile.yml` validates and repairs missed stable producer events;
   `release-receipts.yml` validates consumer evidence and repairs dropped callbacks.
 
-After the tag exists on main and `handle-upstream` is green, a user with write access runs publication or replay:
+The handler starts publication itself. For a failed start, an older release or a replay, a user with write access runs:
 `gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag=<vX.Y.Z or vX.Y.Z-rc.N>`.
 The first `tag-guard` job requires a main-ref dispatch, validates the complete
 release tag pattern, fetches tags and main with full history, and requires the

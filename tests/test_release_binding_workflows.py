@@ -264,7 +264,8 @@ class ProducerPreTagTests(unittest.TestCase):
                  "COMPONENT": component, "VER": str(client.v), "E": str(client.v), "C": str(client.v),
                  "H": str(client.v), "LINE": "pair", "RELEASE": str(client.v),
                  "next": str(client.v),
-                 "RETAG": str(retag).lower(), "GITHUB_STEP_SUMMARY": str(root / "summary")},
+                 "RETAG": str(retag).lower(), "GITHUB_STEP_SUMMARY": str(root / "summary"),
+                 "GITHUB_OUTPUT": str(root / "github-output")},
         )
         self.assertNotIn("Traceback", done.stderr)
         self.assertTrue((root / "producer-result.json").is_file(), done.stdout + done.stderr)
@@ -973,6 +974,103 @@ class ArrivalReplayTests(unittest.TestCase):
                     raw = store.read(row, contract.ASSET)
                     self.assertEqual(event, finish(client, store, registry, row, manifest))
                     self.assertEqual(store.read(row, contract.ASSET), raw)
+
+
+class ReleaseChainReplayTests(unittest.TestCase):
+    """The whole handler job for each producer's 2.0.0 event, then publish.yml's own gates and the finalizer."""
+
+    ROLES = ("engine", "codegen", "hpo")
+    handler = wiring.HandlerPublicationReplayTest()
+
+    def chain(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        return self.handler.replay(Path(directory.name), version="2.0.0", landed="1.16.0", latest="1.16.0")
+
+    def test_two_of_three_producers_released_tags_and_starts_nothing(self):
+        for missing in self.ROLES:
+            with self.subTest(missing=missing):
+                chain, published = self.chain(), set()
+                before = chain.refs()
+                for role in self.ROLES:
+                    if role == missing:
+                        continue
+                    published.add(role)
+                    result = chain.event(role, published)
+                    self.assertTrue(result["ok"], result["text"])
+                    decision = result["steps"]["decide"]["outputs"]
+                    self.assertEqual(decision["mode"], "wait")
+                    self.assertIn(missing, decision["awaiting"].split(","))
+                    self.assertEqual(chain.refs(), before)
+                    self.assertEqual(self.handler.dispatches(result) + self.handler.mints(result), [])
+
+    def test_same_event_twice_keeps_one_tag_and_runs_one_image_job(self):
+        from test_release_parity_wire import release_case
+
+        chain = self.chain()
+        first = chain.event("hpo", set(self.ROLES))
+        self.assertTrue(first["ok"], first["text"])
+        refs = chain.refs()
+        self.assertIn("refs/tags/v2.0.0 ", refs)
+        # The first image job still runs, so the second event finds no candidate yet.
+        second = chain.event("hpo", set(self.ROLES))
+        self.assertTrue(second["ok"], second["text"])
+        self.assertEqual(second["steps"]["decide"]["outputs"]["mode"], "republish")
+        self.assertEqual(chain.refs(), refs)
+        starts = self.handler.dispatches(first) + self.handler.dispatches(second)
+        self.assertEqual([start["inputs"] for start in starts], [{"tag": "v2.0.0"}] * 2)
+        # Two starts of one tag run one after the other.
+        self.assertEqual(workflow("publish.yml")["concurrency"],
+                         {"group": "release-candidate-${{ inputs.tag }}", "cancel-in-progress": "false"})
+        image_jobs = []
+        for start in starts:
+            needs, runs = chain.publish(start)
+            image_jobs.append(runs)
+            if runs:
+                _, built = release_case("2.0.0")
+                built["hub_commit"] = needs["tag-guard"]["outputs"]["sha"]
+                chain.store_candidate(contract.canonical(built))
+        self.assertEqual(image_jobs, [True, False])
+        third = chain.event("hpo", set(self.ROLES))
+        self.assertTrue(third["ok"], third["text"])
+        self.assertEqual(third["steps"]["decide"]["outputs"]["mode"], "noop")
+        self.assertEqual(self.handler.dispatches(third), [])
+        self.assertEqual(chain.refs(), refs)
+
+    def test_optimizer_event_reaches_a_ready_release_once_its_facts_are_on_main(self):
+        from test_release_main_proof import FinalizerProofClient, FinalizerSweepTests
+        from test_release_parity_wire import finalization_case, release_case
+
+        chain = self.chain()
+        result = chain.event("hpo", set(self.ROLES))
+        self.assertTrue(result["ok"], result["text"])
+        starts = self.handler.dispatches(result)
+        self.assertEqual(starts, [{
+            "tool": "gh", "action": "workflow run", "workflow": "publish.yml", "repo": contract.HUB,
+            "ref": "main", "inputs": {"tag": "v2.0.0"}, "remote_tag": True, "failed": False}])
+        needs, image_job = chain.publish(starts[0])
+        self.assertTrue(image_job)
+        commit = needs["tag-guard"]["outputs"]["sha"]
+        # The image build is not replayed: a checked fixture candidate of the tagged commit stands in for it.
+        manifest, built = release_case("2.0.0")
+        for obj in (manifest, built):
+            obj["hub_commit"] = commit
+        _, store, registry, row = finalization_case(manifest, built)
+        client, sweep = FinalizerProofClient(manifest), FinalizerSweepTests().sweep
+        measured = client.facts["releases"].pop("2.0.0")
+        with patch.object(pipeline, "npm", return_value=manifest["versions"]["codegen"]):
+            code, deliveries, reports = sweep(client, store, registry)
+            self.assertEqual((code, deliveries), (0, []))
+            self.assertEqual([call.args[2] for call in reports], ["Release v2.0.0: readiness pending"])
+            self.assertEqual((store.operations, registry.operations), ([], []))
+            self.assertTrue(row["draft"])
+            client.facts["releases"]["2.0.0"] = measured
+            code, deliveries, _ = sweep(client, store, registry)
+        self.assertEqual((code, deliveries), (0, [{"consumer": "offline", "tag": "v2.0.0", "attempt": 1}]))
+        self.assertFalse(row["draft"])
+        self.assertIsNotNone(store.read(row, contract.ASSET))
+        self.assertEqual({op[0] for op in registry.operations}, {
+            "2.0.0", "engine2.0.0-codegen2.0.0", "sha-" + commit[:7], "latest", "2.0"})
 
 
 if __name__ == "__main__":

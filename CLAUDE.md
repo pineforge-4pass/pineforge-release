@@ -6,7 +6,7 @@ AGENTS.md is this file's harness-neutral twin (same rules, same body). Keep the 
 - The release hub: it composes the `pineforge-engine` static library and the `pineforge-codegen` transpiler (plus `pineforge-hpo` for the HPO image) into one image, `ghcr.io/pineforge-4pass/pineforge-release`: a PineScript v6 `.pine` file in, a deterministic backtest report out (README.md).
 - Engine, codegen and hpo are the producers: their release events reach `handle-upstream.yml`, which sets `VERSION` and pushes the tag. No upstream version is pinned in source.
 - From 1.0.0 engine `vX.Y.Z` and codegen `X.Y.Z` are one pair, and the release version is the pair version.
-- A user with write access dispatches `publish.yml` on `main` with that tag; `release-finalize.yml` then publishes the manifest and image tags and notifies the consumers (docs/release-chain.md).
+- `handle-upstream.yml` then starts `publish.yml` on `main` with that tag; a user with write access does it only after a failed start, for an older release or for a replay; `release-finalize.yml` then publishes the manifest and image tags and notifies the consumers (docs/release-chain.md).
 - It also holds the public facts store (`facts/facts.json`) and the Python rules, validators and tests for all of it.
 
 ## Build / run
@@ -89,7 +89,7 @@ What a Pine script computes is a parity probe, not a CI test; probes live in the
 
 ## Conventions and safety rules (from this repo's own files)
 - Release order (README.md): producer release → `handle-upstream.yml` (lockstep `VERSION` + tag push with the GitHub App) → dispatch of `publish.yml` on `main` with the tag → `release-finalize.yml` → consumers → `release-receipts.yml`. `handle-upstream.yml` writes `VERSION` and the `chore(release): vX.Y.Z — …` commit, then pushes the tag.
-- Tags before publish: "After the tag exists on main and `handle-upstream` is green, a user with write access runs publication or replay: `gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag=<vX.Y.Z or vX.Y.Z-rc.N>`." "Pushing a tag alone does not start publication."
+- Tags before publish: "The handler starts publication itself. For a failed start, an older release or a replay, a user with write access runs: `gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag=<vX.Y.Z or vX.Y.Z-rc.N>`." "Pushing a tag alone does not start publication."
 - Never publish from a branch: "Publication admits runs at `refs/heads/main` only." "A missing, malformed, non-commit or side-branch tag fails before tagged checkout or publication."
 - Append-only: recovery "never force-pushes or rewrites the tag"; "A release's source assets are never deleted while its image remains on ghcr."; `scripts/release_rollback.py` restores recorded aliases and deletes nothing.
 - Secrets: "Credentials are a single org GitHub App (`PINEFORGE_APP_ID` / `PINEFORGE_APP_PRIVATE_KEY`); no personal access tokens." "Private targets are configured in the protected `release-automation` environment, not published in the workflow or this diagram". "Private targets never enter matrix outputs, log messages or public receipts."
