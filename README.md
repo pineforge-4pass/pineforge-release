@@ -76,7 +76,7 @@ steps, the run tells you so. Write the facts of your market into a small file,
 `market.json`, and name it in the command. For a currency pair:
 
 ```json
-{"type": "forex", "mintick": 0.00001, "session": "1700-1700", "timezone": "America/New_York"}
+{"type": "forex", "currency": "USD", "mintick": 0.00001, "pointvalue": 1, "session": "1700-1700", "timezone": "America/New_York"}
 ```
 
 ```bash
@@ -90,10 +90,10 @@ docker run --rm \
 
 | Market | `market.json` |
 |--------|---------------|
-| A future on a stock index | `{"type": "futures", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
-| A gold future | `{"type": "futures", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
-| A US share | `{"type": "stock", "mintick": 0.01, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
-| A coin | `{"type": "crypto", "mintick": 0.01, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
+| A future on a stock index | `{"type": "futures", "currency": "USD", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
+| A gold future | `{"type": "futures", "currency": "USD", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
+| A US share | `{"type": "stock", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
+| A coin | `{"type": "crypto", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
 
 - `type` is the kind of market, the word that a script reads in `syminfo.type`. Every
   market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
@@ -104,6 +104,8 @@ docker run --rm \
 - `tickerid` is the symbol with its exchange, for example `"EXCHANGE:TICKER"`. A script
   reads all of it in `syminfo.tickerid` and what stands behind the colon in
   `syminfo.ticker`. Without it a script reads `"UNKNOWN"` in both.
+- `currency` is what the prices are in. A script reads it in `syminfo.currency`. Without
+  it, `"USD"`.
 - `mintick` is the smallest step of the price.
 - `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
 - `mincontract` is the smallest number of units an order can have.
