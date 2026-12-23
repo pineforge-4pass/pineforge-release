@@ -492,8 +492,9 @@ def _without_tzdata_package(text: str) -> str:
 
 
 def _restore_original_harness_manifest(text: str) -> str:
-    """Undo exactly the runner and harness additions for the original runtime pin."""
+    """Undo exactly the runner, licence and harness additions for the original runtime pin."""
     changes = (
+        ("COPY --from=engine  /opt/pineforge/licenses  /opt/pineforge/licenses\n", ""),
         ("COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run\n", ""),
         ("COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so "
          "/opt/pineforge/lib/libpineforge_window_plan.so\n", ""),
@@ -1524,12 +1525,17 @@ class PinnedLicenceDigestsTest(unittest.TestCase):
     """The committed manifest must pin the licence bytes of the approved snapshots.
 
     The expected values are the full SHA-256 digests of the pinned snapshots held
-    outside this repository (the HPO and codegen LICENSE files, HPO's NOTICE and its
-    bundled sobol licence). They are the independent source of truth: the manifest
+    outside this repository (LICENSE and NOTICE of the engine, codegen and HPO, and
+    HPO's bundled sobol licence). They are the independent source of truth: the manifest
     is compared against them, not against whatever a wheel happens to contain.
     """
 
     PINNED = {
+        # engine 2.0.0 names two libraries whose code it holds in a modified form.
+        "pineforge-engine/LICENSE": "dc74a379a57fcbcec7743846ba0163b7a3a344a615fb44d279a981d14e043895",
+        "pineforge-engine/NOTICE": "cd82fb8093bc0d8aa5819f338fdad48af0ba8f01905ae084e72772963432bea3",
+        # codegen has a NOTICE from 2.0.0 on, for the same reason.
+        "pineforge-codegen/NOTICE": "495539e0ecc96274dd40f2b4d19d22d1384e85b9929c1873d38f5aa9a9aacf78",
         "pineforge-hpo/LICENSE": "1aa95beed7fc0b368872fcd1bcf6a09a0f67ef3014b5e48ae21404cb647a1136",
         # hpo 1.7.0 NOTICE: approved on 10-25;
         # the only change vs 1.6.3 is the bundled reader's path

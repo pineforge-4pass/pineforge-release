@@ -652,7 +652,9 @@ passes all six arguments to `--target hpo`; the default target does not need the
 The installed wheels' own `*.dist-info/licenses/` files are also copied to
 `/opt/pineforge/licenses/pineforge-hpo/` (`LICENSE`, `NOTICE` and
 `THIRD_PARTY_LICENSES/sobol_joe_kuo.txt`) and
-`/opt/pineforge/licenses/pineforge-codegen/` (`LICENSE`). The native source's
+`/opt/pineforge/licenses/pineforge-codegen/` (`LICENSE` and `NOTICE`). Both
+images hold the engine's own `LICENSE` and `NOTICE`, from its release archive, in
+`/opt/pineforge/licenses/pineforge-engine/`. The native source's
 dlib and CORE-MATH licences sit in HPO's `THIRD_PARTY_LICENSES/` as `dlib.txt`
 and `core_math.txt`. The runtime compiler packages, binutils and Eigen retain
 their package copyright files at `/opt/pineforge/licenses/<package>/copyright`,

@@ -76,7 +76,9 @@ RUN --mount=type=secret,id=github_token set -eux; \
     tar -xzf "${base}.tar.gz"; \
     mkdir -p /opt/pineforge; \
     cp -r "/tmp/${base}/lib"     /opt/pineforge/lib; \
-    cp -r "/tmp/${base}/include" /opt/pineforge/include
+    cp -r "/tmp/${base}/include" /opt/pineforge/include; \
+    mkdir -p /opt/pineforge/licenses/pineforge-engine; \
+    cp "/tmp/${base}/LICENSE" "/tmp/${base}/NOTICE" /opt/pineforge/licenses/pineforge-engine/
 
 # --- Build the native batch runner and its matching window planner ------------
 FROM debian:trixie-slim AS engine-run
@@ -163,6 +165,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 RUN mkdir -p /opt/pineforge/bin
 COPY --from=engine  /opt/pineforge/lib       /opt/pineforge/lib
 COPY --from=engine  /opt/pineforge/include   /opt/pineforge/include
+COPY --from=engine  /opt/pineforge/licenses  /opt/pineforge/licenses
 COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run
 COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so /opt/pineforge/lib/libpineforge_window_plan.so
 COPY --from=codegen /opt/codegen             /opt/pineforge/pycodegen
