@@ -73,7 +73,7 @@ Unless you say otherwise, the image counts prices in steps of 0.01 and takes a c
 that trades around the clock, in UTC. That fits some coins. It doesn't fit a currency
 pair: a fill at 1.08435 would be booked at 1.08. When your prices lie between two such
 steps, the run tells you so. Write the facts of your market into a small file,
-`market.json`, and name it in the command. For EURUSD:
+`market.json`, and name it in the command. For a currency pair:
 
 ```json
 {"type": "forex", "mintick": 0.00001, "session": "1700-1700", "timezone": "America/New_York"}
@@ -90,10 +90,10 @@ docker run --rm \
 
 | Market | `market.json` |
 |--------|---------------|
-| A future, such as ES | `{"type": "futures", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
-| A gold future, such as GC | `{"type": "futures", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
-| A US share, such as AAPL | `{"type": "stock", "mintick": 0.01, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
-| A coin, such as BTCUSDT | `{"type": "crypto", "mintick": 0.01, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
+| A future on a stock index | `{"type": "futures", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
+| A gold future | `{"type": "futures", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
+| A US share | `{"type": "stock", "mintick": 0.01, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
+| A coin | `{"type": "crypto", "mintick": 0.01, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
 
 - `type` is the kind of market, the word that a script reads in `syminfo.type`. Every
   market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
