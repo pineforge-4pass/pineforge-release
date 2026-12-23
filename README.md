@@ -101,6 +101,9 @@ docker run --rm \
   `"fund"`, `"dr"` (a depositary receipt), `"futures"`, `"forex"` or `"index"`. So
   `syminfo.type == "crypto"` is true for a perpetual contract, too. Without `type` a
   script reads `"crypto"`.
+- `tickerid` is the symbol with its exchange, for example `"EXCHANGE:TICKER"`. A script
+  reads all of it in `syminfo.tickerid` and what stands behind the colon in
+  `syminfo.ticker`. Without it a script reads `"UNKNOWN"` in both.
 - `mintick` is the smallest step of the price.
 - `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
 - `mincontract` is the smallest number of units an order can have.
