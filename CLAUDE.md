@@ -29,6 +29,7 @@ docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:
 - `scripts/` — the logic the workflows run: `release_pair.py` (version order, pairing), `release_pipeline.py` (candidate, finalize, dispatch, reconcile), `release_receipts.py`, `release_sources.py`, `release_smoke.py`, `facts_*.py`, `sync-harness.sh`.
 - `tests/` — `unittest` modules `test_*.py` and `fixtures/`, except `test_fingerprint_canonical.py`, a standalone script (`python3 tests/test_fingerprint_canonical.py`); `facts_other_markets.py` is a fixture helper, not a test.
 - `tools/release-dry-run/` — offline replay of the release graph (`dry_run.py`, `wfrun.py`, shims); its README.md has the options.
+- `viewer/` — `report.html`, one file that shows a `report.json` in a browser and asks nothing of the internet; `check_in_browser.py` tries it in real browsers (needs Playwright; not in CI).
 - `.github/workflows/` — PR gates (`python-test.yml`, `facts-validate.yml`), release automation (`handle-upstream`, `publish`, `release-*`), `facts-*` automation; `.github/dependabot.yml` bumps actions weekly.
 
 ## Testing

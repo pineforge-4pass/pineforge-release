@@ -29,6 +29,14 @@ The last line shows the number of trades, the wins and losses, the net profit an
 largest drawdown. `report.json` holds the rest: every trade with its prices, the
 statistics and the equity curve.
 
+To see all of it as a page, with the curve and the list of trades, fetch this one file.
+Open it with a double click and choose your `report.json`. It works without the internet,
+and the report stays on your computer:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-release/main/viewer/report.html
+```
+
 A container started with `--read-only` needs a folder on a disk, because a run writes
 its temporary files there and refuses a folder in memory such as `--tmpfs /tmp`. Add
 `--mount type=volume,dst=/var/tmp -e TMPDIR=/var/tmp`.

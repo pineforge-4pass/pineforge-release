@@ -1,0 +1,1667 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<!-- With this line the browser itself refuses every request the page could make. -->
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data:">
+<title>PineForge report</title>
+<link rel="icon" href="data:,">
+<script>document.documentElement.dataset.theme = matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light';</script>
+<style>
+/* Pine is everything above the start of the account, ember everything below it, resin whatever is marked. */
+:root {
+  color-scheme: light;
+  --paper: #ffffff; --wash: #f1f5f3; --ink: #14251f; --ink-2: #53665e; --rule: #dfe6e2;
+  --pine: #067a5b; --ember: #c4491d; --gain: #05694e; --loss: #a93a12;
+  --picked: #fbf0d3; --mark: rgba(233, 180, 76, .3); --mark-edge: #a06c0a; --focus: #a06c0a;
+  --band: #12392f; --band-ink: #f2f7f4; --band-ink-2: #a9c4b9; --band-rule: #2f5a4c;
+  --band-gain: #7fdcb4; --band-loss: #ff9d73; --resin: #e9b44c; --resin-ink: #1f1704;
+  --trouble: #fbe9e1; --trouble-ink: #5a1d08;
+  --text: system-ui, -apple-system, "Segoe UI", Roboto, "Noto Sans", sans-serif;
+  --face: Bahnschrift, "DIN Alternate", "Nimbus Sans Narrow", "Roboto Condensed", sans-serif-condensed, var(--text);
+  --code: ui-monospace, "SF Mono", Menlo, Consolas, "Liberation Mono", monospace;
+  --pad: clamp(16px, 4vw, 48px);
+  --plot: clamp(340px, 44vh, 560px);
+  --row: 36px;
+}
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --paper: #14201c; --wash: #1c2b26; --ink: #e7efeb; --ink-2: #9db2a9; --rule: #2a3a34;
+  --pine: #3fb48d; --ember: #ee7444; --gain: #5cc9a2; --loss: #f58a5f;
+  --picked: #3a3218; --mark: rgba(233, 180, 76, .22); --mark-edge: #e9b44c; --focus: #e9b44c;
+  --band: #1a382f; --band-rule: #36594d;
+  --trouble: #43230f; --trouble-ink: #ffdccb;
+}
+@media (pointer: coarse) { :root { --row: 44px; } .drop p { display: none; } }
+@media (forced-colors: active) {
+  :root, :root[data-theme] {
+    --paper: Canvas; --ink: CanvasText; --ink-2: CanvasText; --rule: GrayText; --pine: LinkText; --ember: CanvasText;
+    --gain: CanvasText; --loss: CanvasText; --mark-edge: Highlight; --focus: Highlight; --band-gain: CanvasText; --band-loss: CanvasText;
+  }
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+html { background: var(--paper); color: var(--ink); font: 15px/1.5 var(--text); -webkit-text-size-adjust: 100%; }
+body { margin: 0; min-height: 100vh; display: flex; flex-direction: column; }
+main { flex: 1; }
+h1, h2, h3, p, dl, dd, ul, pre, fieldset { margin: 0; padding: 0; }
+h1, h2, h3 { font-family: var(--face); font-weight: 600; text-wrap: balance; }
+h2 { font-size: 21px; line-height: 1.25; }
+ul { list-style: none; }
+fieldset { border: 0; min-width: 0; }
+code, pre { font-family: var(--code); font-size: .92em; }
+button { font: inherit; color: inherit; cursor: pointer; }
+[hidden] { display: none !important; }
+:focus-visible { outline: 3px solid var(--focus); outline-offset: 2px; }
+.sr { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.column { width: min(1240px, 100% - 2 * var(--pad)); margin-inline: auto; }
+body[data-view="open"] .in-report, body[data-view="report"] .in-open { display: none !important; }
+
+.button { padding: 7px 14px; border: 1px solid currentColor; border-radius: 4px; background: none; font-size: 14px; font-weight: 600; }
+.button:hover { background: rgba(127, 160, 148, .18); }
+.button.main { padding: 12px 22px; border-color: var(--resin); background: var(--resin); color: var(--resin-ink); font-size: 16px; }
+.button.main:hover { background: #f3c566; }
+.inline { padding: 0; border: 0; background: none; text-decoration: underline; text-underline-offset: 3px; text-decoration-thickness: 1px; }
+.inline:hover { text-decoration-thickness: 2px; }
+
+/* The band: what was run and what came of it. */
+.band { background: var(--band); color: var(--band-ink); --focus: #ffd27d; }
+.bar { display: flex; align-items: center; gap: 12px; padding-block: 14px; }
+.brand { display: flex; align-items: center; gap: 9px; margin-right: auto; font: 600 18px/1 var(--face); }
+.brand svg { width: 24px; height: 24px; fill: var(--resin); }
+.icon { display: grid; place-items: center; width: 38px; height: 38px; padding: 0; border: 0; border-radius: 4px; background: none; }
+.icon:hover { background: rgba(127, 160, 148, .18); }
+.icon svg { width: 20px; height: 20px; fill: currentColor; }
+
+.start { padding-block: clamp(20px, 6vh, 64px) clamp(32px, 7vh, 72px); }
+.start h1 { font-size: clamp(34px, 5.4vw, 58px); line-height: 1.05; }
+.start .lede { max-width: 60ch; margin: 14px 0 30px; font-size: 17px; color: var(--band-ink-2); }
+.drop { position: relative; display: grid; place-items: center; min-height: clamp(230px, 34vh, 320px); border: 1.5px dashed var(--band-ink-2); border-radius: 6px; overflow: hidden; }
+.drop svg { position: absolute; inset: 0; width: 100%; height: 100%; fill: none; stroke: var(--band-rule); stroke-width: 2.5; }
+.drop svg * { vector-effect: non-scaling-stroke; }
+.drop div { position: relative; text-align: center; }
+.drop p { margin-top: 12px; color: var(--band-ink-2); }
+.safe { margin-top: 14px; font-size: 14px; color: var(--band-ink-2); }
+body.dropping::after { content: "Drop the file to open it"; position: fixed; inset: 12px; z-index: 9; display: grid; place-items: center; border: 3px dashed var(--resin); border-radius: 8px; background: rgba(18, 57, 47, .94); color: #f2f7f4; font: 600 clamp(22px, 4vw, 34px)/1.2 var(--face); text-align: center; }
+
+.busy { padding: 10px 0 18px; font-size: 17px; }
+.problem { margin-block: 6px 26px; padding: 18px 22px; border-radius: 6px; background: var(--trouble); color: var(--trouble-ink); }
+.problem h2 { overflow-wrap: anywhere; }
+.problem p { max-width: 74ch; margin-top: 6px; }
+.problem pre { margin-top: 12px; max-height: 40vh; overflow: auto; white-space: pre-wrap; overflow-wrap: anywhere; }
+.problem .inline { margin-top: 10px; font-size: 14px; }
+.problem:not([hidden]) ~ .start { padding-top: 6px; }
+
+.head { padding-block: 4px 20px; }
+.head h1 { font-size: clamp(24px, 3vw, 34px); line-height: 1.15; overflow-wrap: anywhere; }
+.head h1:focus { outline: none; }
+.facts { margin-top: 4px; color: var(--band-ink-2); overflow-wrap: anywhere; }
+.settings { margin-top: 6px; font-size: 14px; }
+.settings summary { width: fit-content; cursor: pointer; }
+.settings dl { display: grid; grid-template-columns: fit-content(46%) 1fr; gap: 4px 24px; margin: 10px 0 4px; }
+.settings dt { color: var(--band-ink-2); overflow-wrap: anywhere; }
+.settings dd { overflow-wrap: anywhere; }
+.settings dt.group { grid-column: 1 / -1; margin-top: 6px; color: inherit; font-weight: 600; }
+.unset { margin-top: 6px; font-size: 14px; color: var(--band-ink-2); }
+
+/* --w is how wide a figure is, in the size of its own letters: one that would not fit its column is written smaller. */
+.figures { display: grid; grid-template-columns: minmax(310px, 1.7fr) repeat(4, minmax(0, 1fr)); gap: 18px 30px; margin-top: 20px; }
+.figure { min-width: 0; container-type: inline-size; }
+.figure dt { font-size: 14px; color: var(--band-ink-2); }
+.figure .value { font: 600 27px/34px var(--face); font-size: min(27px, 100cqi / var(--w)); white-space: nowrap; }
+.figure .note { margin-top: 2px; font-size: 13px; line-height: 1.4; color: var(--band-ink-2); }
+.figure.lead { grid-row: span 2; }
+.figure.lead .value { font-size: min(70px, 100cqi / var(--w)); line-height: 1.1; }
+.figure.lead .note { margin-top: 6px; font-size: 15px; }
+@supports not (width: 1cqi) { .figure .value { font-size: 20px; } .figure.lead .value { font-size: 40px; } }
+.band .gain { color: var(--band-gain); }
+.band .loss { color: var(--band-loss); }
+.reading { margin-top: 18px; font-size: 13px; color: var(--band-ink-2); }
+.reading .inline { color: var(--band-ink); }
+.reading p + p { margin-top: 4px; }
+
+/* The curve. */
+.section { padding-top: 24px; }
+.title-row { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 22px; min-height: 40px; }
+.keys { display: flex; flex-wrap: wrap; gap: 2px 18px; font-size: 13px; color: var(--ink-2); }
+.keys li { display: flex; align-items: center; gap: 7px; }
+.key { flex: none; display: inline-block; width: 16px; height: 0; border-top: 3px solid var(--pine); border-radius: 2px; }
+.key.ember { border-color: var(--ember); }
+.key.level { border-top: 2px dashed var(--ink-2); border-radius: 0; }
+.key.none { border-color: transparent; }
+.tools { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-left: auto; font-size: 14px; }
+.tools .button { padding: 4px 12px; }
+.tools .hint { color: var(--ink-2); font-size: 13px; }
+/* The name of the marked trade takes no room, not even the gap behind it, while no trade is marked. */
+#marked:empty { margin-right: -12px; }
+.stage { position: relative; height: var(--plot); margin-top: 8px; }
+.plot { position: absolute; inset: 0; cursor: crosshair; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.plot canvas { position: absolute; top: 0; left: -6px; width: calc(100% + 6px); height: 100%; }
+.stage h3 { position: absolute; left: 0; font-size: 16px; line-height: 20px; pointer-events: none; }
+.stage h3 small { margin-left: 8px; font: 13px var(--text); color: var(--ink-2); }
+@keyframes unroll { from { clip-path: inset(0 100% 0 0); } to { clip-path: inset(0); } }
+.fresh #base { animation: unroll .8s cubic-bezier(.3, .6, .2, 1); }
+@media (prefers-reduced-motion: reduce) { .fresh #base { animation: none; } }
+.tip, .raw { z-index: 5; padding: 8px 12px; border-radius: 5px; background: var(--ink); color: var(--paper); font-size: 13px; line-height: 1.5; pointer-events: none; white-space: nowrap; }
+.tip { position: absolute; top: 0; left: 0; }
+.tip p { display: flex; align-items: center; gap: 7px; }
+.tip b { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tip .when { font-variant-numeric: tabular-nums; }
+.raw { position: fixed; top: 0; left: 0; max-width: calc(100vw - 16px); border: 1px solid var(--band-ink-2); white-space: normal; overflow-wrap: anywhere; font-family: var(--code); font-size: 12px; }
+.raw b { display: block; font-size: 13px; }
+.remark { max-width: 92ch; margin-top: 12px; font-size: 14px; color: var(--ink-2); text-wrap: pretty; }
+.date { white-space: nowrap; }
+.absent { margin-top: 12px; padding: 34px 26px; border-radius: 6px; background: var(--wash); }
+.absent p { max-width: 74ch; margin-top: 6px; color: var(--ink-2); overflow-wrap: anywhere; }
+.absent h3 { font-size: 19px; overflow-wrap: anywhere; }
+a { color: inherit; text-underline-offset: 3px; }
+
+/* The trades. */
+.choice { display: flex; flex-wrap: wrap; border: 1px solid var(--rule); border-radius: 5px; overflow: hidden; }
+.choice label { position: relative; cursor: pointer; }
+.choice input { position: absolute; inset: 0; margin: 0; opacity: 0; cursor: pointer; }
+.choice span { display: block; padding: 5px 14px; font-size: 14px; }
+.choice label + label span { border-left: 1px solid var(--rule); }
+.choice input:hover + span { background: var(--wash); }
+.choice input:checked + span { background: var(--ink); color: var(--paper); font-weight: 600; }
+.choice input:focus-visible + span { outline: 3px solid var(--focus); outline-offset: -3px; }
+.count { margin-left: auto; font-size: 14px; color: var(--ink-2); }
+.list { margin-top: 12px; max-height: clamp(310px, 100vh - var(--plot) - 250px, 720px); overflow: auto; border-block: 1px solid var(--rule); font-size: 13.5px; font-variant-numeric: tabular-nums; }
+/* It ends in the middle of a row, so that one sees that it goes on. */
+@supports (width: round(down, 1px, 1px)) { .list { max-height: calc(round(down, clamp(270px, 100vh - var(--plot) - 290px, 680px), var(--row)) + var(--row) / 2 + 40px); } }
+.line { display: grid; grid-template-columns: var(--columns); min-width: var(--least); align-items: center; }
+.line > * { padding-inline: 10px; overflow: hidden; text-align: right; text-overflow: ellipsis; white-space: nowrap; }
+.line > .words { text-align: left; }
+.list-head { position: sticky; top: 0; z-index: 2; }
+.list-head .line { height: 38px; background: var(--wash); }
+.list-head button { position: relative; height: 38px; margin-inline: -10px; padding-inline: 10px; border: 0; background: none; font-size: 13px; font-weight: 600; color: var(--ink-2); }
+.list-head button:hover, .list-head [aria-sort$="ending"] button { color: var(--ink); }
+.list-head button::after { position: absolute; top: 0; right: 1px; font-size: 8px; line-height: 38px; }
+.list-head [aria-sort="ascending"] button::after { content: "\25B2"; }
+.list-head [aria-sort="descending"] button::after { content: "\25BC"; }
+.list-head button:focus-visible { outline-offset: -3px; }
+.list-body { position: relative; }
+.probe { position: absolute; visibility: hidden; white-space: nowrap; }
+.probe.name { font-size: 13px; font-weight: 600; }
+.row { height: var(--row); border-bottom: 1px solid var(--rule); background: var(--paper); cursor: pointer; }
+.row:hover { background: var(--wash); }
+.row.picked { background: var(--picked); }
+.row .words { color: var(--ink); }
+.line > :first-child { position: sticky; left: 0; z-index: 1; background: inherit; color: var(--ink-2); }
+.list:focus-visible .row.active { outline: 2px solid var(--focus); outline-offset: -2px; }
+.gain { color: var(--gain); }
+.loss { color: var(--loss); }
+.tag { margin-left: 7px; padding: 1px 6px; border: 1px solid var(--mark-edge); border-radius: 3px; font-size: 11.5px; }
+
+/* All, long and short. */
+.side { margin-top: 34px; border-block: 1px solid var(--rule); }
+.side > summary { padding: 14px 0; font: 600 18px/1.3 var(--face); cursor: pointer; }
+.tables { display: grid; grid-template-columns: minmax(0, 1.8fr) minmax(0, 1fr); gap: 20px 56px; align-items: start; padding-bottom: 26px; }
+.tables table { width: 100%; border-collapse: collapse; font-size: 14px; font-variant-numeric: tabular-nums; }
+.tables caption { padding-bottom: 6px; text-align: left; font-weight: 600; }
+.tables th, .tables td { padding: 6px 0 6px 14px; border-top: 1px solid var(--rule); text-align: right; vertical-align: top; }
+.tables th[scope="row"] { padding-left: 0; text-align: left; font-weight: 400; color: var(--ink-2); }
+.tables small { display: block; font-size: 12.5px; font-weight: 400; color: var(--ink-2); }
+
+footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6px 28px; margin-top: 40px; padding-block: 18px 26px; font-size: 13.5px; color: var(--ink-2); }
+
+.how { padding-top: 34px; }
+.how p { margin-top: 4px; color: var(--ink-2); }
+.command { position: relative; margin-top: 14px; border-radius: 6px; background: var(--wash); }
+.command pre { padding: 18px 20px; overflow-x: auto; line-height: 1.6; }
+.command .button { position: absolute; top: 12px; right: 12px; background: var(--wash); }
+
+@media (max-width: 1180px) {
+  .figures { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+  .figure.lead { grid-column: 1 / -1; grid-row: auto; }
+}
+@media (max-width: 860px) {
+  .tables { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 680px) {
+  .more, .drop svg { display: none; }
+  .drop { min-height: 170px; }
+  .figures { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 18px; }
+  .tools { margin-left: 0; }
+  .count { margin-left: 0; }
+  .choice span { padding: 8px 11px; }
+  .stage h3 small { display: none; }
+  .command .button { position: static; margin: 0 0 14px 20px; }
+  .command pre { padding-bottom: 12px; font-size: 12.5px; }
+}
+</style>
+</head>
+<body data-view="open">
+
+<header class="band">
+  <div class="column">
+    <div class="bar">
+      <span class="brand"><svg viewBox="0 0 24 24" aria-hidden="true"><path id="tree" d="M12 1.5 6 10h2.6L4 16.5h7V22h2v-5.5h7L15.4 10H18z"/></svg>PineForge</span>
+      <button type="button" class="button in-report" id="another">Open another<span class="more"> report</span></button>
+      <button type="button" class="icon" id="theme" aria-label="Dark theme" title="Light or dark"><svg viewBox="0 0 20 20" aria-hidden="true"><path d="M10 2a8 8 0 1 0 0 16 8 8 0 0 0 0-16zm0 1.6v12.8a6.4 6.4 0 0 1 0-12.8z"/></svg></button>
+    </div>
+    <input type="file" id="file" accept=".json,application/json" hidden>
+    <noscript><p class="busy">This page needs JavaScript to read the report. Allow it for this file and open the page again.</p></noscript>
+    <p class="busy" id="busy" role="status" hidden></p>
+    <div class="problem" id="problem" role="alert" hidden>
+      <h2 id="problem-title"></h2>
+      <pre id="problem-error" hidden></pre>
+      <p id="problem-code" hidden></p>
+      <p id="problem-advice"></p>
+      <button type="button" class="inline in-report" id="understood">Hide this message</button>
+    </div>
+
+    <div class="start in-open">
+      <h1>Open a backtest report</h1>
+      <p class="lede">This page shows the <code>report.json</code> that a PineForge run writes: the account curve, the drawdown, the main figures and every trade.</p>
+      <div class="drop">
+        <svg viewBox="0 0 1200 240" preserveAspectRatio="none" aria-hidden="true"><path stroke-dasharray="6 5" d="M0 196H1200"/><path d="M0 196 40 191 80 198 120 180 160 184 200 170 240 176 280 172 320 190 360 207 400 217 440 212 480 224 520 215 560 206 600 210 640 199 680 193 720 197 760 184 800 178 840 160 880 166 920 143 960 149 1000 126 1040 132 1080 106 1120 110 1160 84 1200 76"/></svg>
+        <div>
+          <button type="button" class="button main" id="choose">Choose report.json</button>
+          <p>or drop the file anywhere on this page</p>
+        </div>
+      </div>
+      <p class="safe">This page sends nothing and keeps nothing: your file stays on this computer.</p>
+    </div>
+
+    <div class="head in-report">
+      <h1 id="name" tabindex="-1"></h1>
+      <p class="facts" id="facts"></p>
+      <p class="unset" id="unset">No input and no override was set for this run.</p>
+      <details class="settings" id="settings"><summary id="settings-title"></summary><dl id="settings-list"></dl></details>
+      <dl class="figures" id="figures"></dl>
+      <div class="reading">
+        <p>Amounts are in the currency of the account, times in UTC. Numbers are rounded for reading: point at one to see it as it stands in the file, or <button type="button" class="inline" id="digits">show every digit</button>.</p>
+        <div id="notes"></div>
+      </div>
+    </div>
+  </div>
+</header>
+
+<main class="column">
+  <section class="how in-open" aria-labelledby="how-title">
+    <h2 id="how-title">This command makes the file</h2>
+    <p>Run it in the folder that holds your <code>strategy.pine</code> and <code>ohlcv.csv</code>.</p>
+    <div class="command">
+      <pre><code id="command">docker run --rm \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
+  ghcr.io/pineforge-4pass/pineforge-release &gt; report.json</code></pre>
+      <button type="button" class="button" id="copy">Copy</button>
+    </div>
+  </section>
+
+  <section class="section in-report" id="curves" aria-labelledby="curves-title">
+    <div class="title-row">
+      <h2 id="curves-title">Account</h2>
+      <ul class="keys" id="keys">
+        <li><i class="key"></i>above the start</li>
+        <li><i class="key ember"></i>below it</li>
+        <li><i class="key level"></i><span id="start-key"></span></li>
+      </ul>
+      <div class="tools" id="tools">
+        <span id="marked" role="status"></span>
+        <span class="hint" id="hint">Drag over the curve to enlarge a stretch</span>
+        <button type="button" class="button" id="enlarge" hidden>Enlarge it</button>
+        <button type="button" class="button" id="unmark" hidden>Remove the mark</button>
+        <button type="button" class="button" id="whole" hidden>Show the whole run</button>
+      </div>
+    </div>
+    <div class="stage" id="stage">
+      <div class="plot" id="plot" tabindex="0" role="slider" aria-label="Account curve and drawdown, bar by bar" aria-describedby="plot-keys" aria-orientation="horizontal" aria-valuemin="1">
+        <canvas id="base"></canvas>
+        <canvas id="over"></canvas>
+      </div>
+      <h3 id="fall-name">Drawdown <small>distance below the highest point so far</small></h3>
+      <div class="tip" id="tip" hidden>
+        <p class="when" id="tip-time"></p>
+        <p id="tip-account"><i class="key" id="tip-key"></i><b></b> account</p>
+        <p id="tip-open"><i class="key none"></i><b></b> open profit</p>
+        <p id="tip-fall"><i class="key ember"></i><b></b> <span></span></p>
+      </div>
+    </div>
+    <p class="sr" id="plot-keys">Left and right move along the curve. With Shift they choose a stretch, Enter enlarges it, Escape shows the whole run.</p>
+    <div class="absent" id="no-curve" hidden></div>
+    <p class="remark" id="fall-note"></p>
+  </section>
+
+  <section class="section in-report" id="trades" aria-labelledby="trades-title">
+    <div class="title-row">
+      <h2 id="trades-title">Trades</h2>
+      <fieldset class="choice" id="choice">
+        <legend class="sr">Which trades to show</legend>
+        <label><input type="radio" name="keep" value="all" checked><span>All</span></label>
+        <label><input type="radio" name="keep" value="long"><span>Long</span></label>
+        <label><input type="radio" name="keep" value="short"><span>Short</span></label>
+        <label><input type="radio" name="keep" value="winners"><span>Winners</span></label>
+        <label><input type="radio" name="keep" value="losers"><span>Losers</span></label>
+      </fieldset>
+      <p class="count" id="count" role="status"></p>
+    </div>
+    <div class="list" id="list" role="grid" tabindex="0" aria-labelledby="trades-title" aria-describedby="list-keys">
+      <div class="list-head" role="rowgroup"><div class="line" id="list-head" role="row" aria-rowindex="1"></div></div>
+      <div class="list-body" id="list-body" role="rowgroup"><div id="list-rows" role="presentation"></div></div>
+    </div>
+    <p class="sr" id="list-keys">Up and down move from trade to trade, Enter marks the trade in the curve.</p>
+    <div class="absent" id="no-trades" hidden></div>
+    <p class="remark" id="trades-note"></p>
+  </section>
+
+  <details class="side in-report" id="statistics">
+    <summary>All, long and short side by side</summary>
+    <div class="tables" id="tables"></div>
+  </details>
+</main>
+
+<footer class="column">
+  <span class="in-report">This page sends nothing and keeps nothing: your file stays on this computer.</span>
+  <span><span id="writer"></span> <a href="https://github.com/pineforge-4pass/pineforge-release" rel="noreferrer">PineForge on GitHub</a></span>
+</footer>
+<div class="raw" id="raw" hidden><span></span><b></b></div>
+
+<script id="core">
+'use strict';
+// What the page knows about a report, apart from showing it: reading, figures, drawdown, order, thinning.
+const Core = (() => {
+  const MINUS = '\u2212', DASH = '\u2013', LARGEST = 5.3e8, DAY = 864e5;
+  const object = v => (v !== null && typeof v === 'object' && !Array.isArray(v) ? v : undefined);
+  const finite = v => typeof v === 'number' && Number.isFinite(v);
+  const at = (o, path) => path.split('.').reduce((v, key) => (v === null || v === undefined ? undefined : v[key]), o);
+
+  // ---- the file -----------------------------------------------------------------------------
+  function read(text) {
+    const bad = (kind, more) => ({ok: false, kind, ...more});
+    if (!/\S/.test(text)) return bad('empty');
+    let doc, messages = false;
+    try {
+      doc = JSON.parse(text);
+    } catch {
+      // A run with -t or 2>&1 writes its messages into the same file. The report is one line of it.
+      const from = text.search(/^[ \t]*\{\s*"engine"\s*:\s*"pineforge"/m);
+      if (from < 0) return bad('not-json');
+      const line = text.indexOf('\n', from);
+      for (const to of [line < 0 ? text.length : line, text.lastIndexOf('}') + 1]) {
+        try {
+          doc = JSON.parse(text.slice(from, to));
+          messages = true;
+          break;
+        } catch { /* not this piece */ }
+      }
+      if (!messages) return bad('cut');
+    }
+    if (!object(doc) || doc.engine !== 'pineforge') return bad('not-ours');
+    if (typeof doc.error === 'string') return bad('stopped', {error: doc.error, code: typeof doc.code === 'string' ? doc.code : ''});
+    if (!object(doc.summary) && !object(doc.metrics) && !Array.isArray(doc.trades) && !Array.isArray(doc.equity_curve)) return bad('no-results');
+    return {ok: true, report: doc, messages};
+  }
+
+  const size = bytes => (bytes < 1e6 ? `${Math.max(1, Math.round(bytes / 1e3))} kB` : `${Math.round(bytes / 1e6)} MB`);
+
+  // One sentence on what is wrong and one on what to do.
+  function explain(kind, name, bytes) {
+    const usual = 'Choose the file that the run wrote, usually report.json.';
+    const [title, advice] = {
+      'empty': [`${name} is empty.`, 'The run stopped before it wrote a report. Its reason stands in the terminal, not in the file: put it right and run the command again.'],
+      'not-json': [`${name} is not a JSON file.`, usual],
+      'cut': [`The report in ${name} breaks off in the middle.`, 'The run was stopped while it wrote, or the disk was full. Run the command again and let it finish.'],
+      'not-ours': [`${name} is JSON, but not a PineForge report.`, `${usual} It begins with {"engine":"pineforge".`],
+      'no-results': [`${name} comes from PineForge, but holds no results.`, 'It has no figures, no trades and no curve. Run a backtest and choose the report that it writes.'],
+      'stopped': ['The run stopped with an error, so there is no report to show.', 'Put right what the message names, then run the command again.'],
+      'too-large': [`${name} has ${size(bytes)}, more than a browser can read as one text.`, `Up to ${size(LARGEST)} it works. Run a shorter stretch of prices or a coarser timeframe.`],
+      'unreadable': [`The browser could not read ${name}.`, 'Check that the file is still there and that you may open it, then choose it again.'],
+      'strange': [`${name} is a PineForge report in a form that this page does not know.`, 'Get the present version of this page from the PineForge repository and try again.'],
+    }[kind];
+    return {title, advice};
+  }
+
+  // What stands in the place of a list that the file does not have.
+  function absent(report, key) {
+    const trades = key === 'trades', sink = object(report.report_sink);
+    const it = trades ? 'them' : 'it';
+    if (Array.isArray(report[key])) {
+      return trades
+        ? {title: 'This run made no trade.', advice: 'The strategy gave no entry on these prices. Look at its conditions, or run it on more bars.'}
+        : {title: 'The account curve in this file has no points.', advice: 'The run took no bar into account. Check that the prices reach into the stretch you chose, then run it again.'};
+    }
+    const title = trades ? 'The trades are not in this file.' : 'The account curve is not in this file.';
+    if (!sink) {
+      return {title, advice: object(report.metrics)
+        ? `The run was asked for its figures alone. The usual command writes ${it} into the report as well.`
+        : `Older reports lack ${it}. A run with the present image writes ${it} into the report.`};
+    }
+    const n = at(sink, trades ? 'counts.T' : 'counts.E');
+    const many = finite(n) ? ` (${plural(n, trades ? 'trade' : 'point')})` : '';
+    const where = typeof sink.path === 'string' ? `, to ${sink.path}${many}` : many;
+    return {title, advice: `The run wrote ${it} apart${where}. The image has a converter that makes one report of both files.`, link: true};
+  }
+
+  // ---- the lists as columns -----------------------------------------------------------------
+  function curve(points) {
+    const time = new Float64Array(points.length), equity = new Float64Array(points.length), open = new Float64Array(points.length);
+    let n = 0;
+    for (const p of points) {
+      if (!p || !finite(p.time_ms) || !finite(p.equity)) continue;
+      time[n] = p.time_ms;
+      equity[n] = p.equity;
+      open[n++] = finite(p.open_profit) ? p.open_profit : NaN;
+    }
+    return {length: n, skipped: points.length - n, time: time.subarray(0, n), equity: equity.subarray(0, n), open: open.subarray(0, n)};
+  }
+
+  // How far the account stands below its highest point so far, at every point of the curve.
+  function drawdown(equity) {
+    const depth = new Float64Array(equity.length);
+    let peak = -Infinity, top = -1, worst = 0, deepest = -1, from = -1;
+    for (let i = 0; i < equity.length; i++) {
+      if (equity[i] > peak) { peak = equity[i]; top = i; }
+      depth[i] = peak - equity[i];
+      if (depth[i] > worst) { worst = depth[i]; deepest = i; from = top; }
+    }
+    return {depth, worst, at: deepest, from};
+  }
+
+  const FIELDS = ['n', 'entry_time', 'exit_time', 'entry_price', 'exit_price', 'qty', 'pnl', 'pnl_pct', 'max_runup', 'max_drawdown', 'commission'];
+  function trades(list) {
+    const length = list.length, t = {length, has: {}, side: new Uint8Array(length), open: new Uint8Array(length)};
+    for (const key of FIELDS) {
+      const column = t[key] = new Float64Array(length);
+      t.has[key] = false;
+      for (let i = 0; i < length; i++) {
+        const v = object(list[i]) ? list[i][key] : undefined;
+        if (v !== undefined) t.has[key] = true;
+        column[i] = finite(v) ? v : NaN;
+      }
+    }
+    for (let i = 0; i < length; i++) {
+      const row = object(list[i]) || {};
+      t.side[i] = row.side === 'long' ? 1 : row.side === 'short' ? 2 : 0;
+      t.open[i] = row.open_at_end === true ? 1 : 0;
+      if (!finite(row.n)) t.n[i] = i + 1;
+    }
+    return t;
+  }
+
+  // Reports of the versions 1.x count the trades that were still open at the end in all their totals,
+  // later ones do not. The oldest reports name no version: there the number of rows tells it.
+  function count(report, rows) {
+    const total = [at(report, 'summary.total_trades'), at(report, 'metrics.all.num_trades')].find(finite);
+    const version = at(report, 'fingerprint.provenance.engine.version_string');
+    let open = 0;
+    if (rows) for (let i = 0; i < rows.length; i++) open += rows.open[i];
+    const included = typeof version === 'string' && version ? /^v?1\./.test(version) : open > 0 && rows.length === total;
+    return {total: total === undefined && rows ? rows.length - open : total, open, included: included && total !== undefined};
+  }
+
+  // The finest step of the clock that the times need.
+  function clock(...columns) {
+    let finest = 'day';
+    for (const c of columns) {
+      for (let i = 0; i < c.length; i++) {
+        if (c[i] % 6e4) return 'second';
+        if (c[i] % DAY) finest = 'minute';
+      }
+    }
+    return finest;
+  }
+
+  // Takes the long lists out of the report, so that the browser can let go of them.
+  function model(report) {
+    const points = Array.isArray(report.equity_curve) ? curve(report.equity_curve) : null;
+    const rows = Array.isArray(report.trades) ? trades(report.trades) : null;
+    const small = {...report};
+    if (points) small.equity_curve = [];
+    if (rows) small.trades = [];
+    delete small.outputs;
+    const title = at(report, 'outputs.manifest.declaration.title');
+    const capital = Number(at(report, 'fingerprint.provenance.strategy.initial_capital'));
+    const some = points !== null && points.length > 0;
+    return {
+      report: small, points, rows, title: typeof title === 'string' ? title : '',
+      fall: some ? drawdown(points.equity) : null,
+      start: capital > 0 && Number.isFinite(capital) ? {value: capital, name: 'start'} : some ? {value: points.equity[0], name: 'start (first bar)'} : null,
+      count: count(small, rows),
+      clock: clock(points ? points.time : [], rows ? rows.entry_time : [], rows ? rows.exit_time : []),
+    };
+  }
+
+  // ---- numbers and times --------------------------------------------------------------------
+  const writers = new Map();
+  function fixed(v, digits, plus) {
+    let writer = writers.get(digits);
+    if (!writer) writers.set(digits, writer = new Intl.NumberFormat('en-US', {minimumFractionDigits: digits, maximumFractionDigits: digits}));
+    const text = writer.format(Math.abs(v));
+    return (/[1-9]/.test(text) ? (v < 0 ? MINUS : plus ? '+' : '') : '') + text;
+  }
+  const plural = (n, one) => `${fixed(n, 0)} ${one}${n === 1 ? '' : 's'}`;
+  const reach = column => { let most = 0; for (let i = 0; i < column.length; i++) { const v = Math.abs(column[i]); if (v > most) most = v; } return most; };
+  // The value that takes the most room when every digit of it is shown.
+  const longest = column => { let found = 0, length = 1; for (const v of column) { const n = String(Math.abs(v)).length; if (n > length && v === v) { found = v; length = n; } } return found; };
+  // Amounts get two decimals; where all of them are below one, enough for four digits that say something.
+  const decimals = most => (most >= 1 || !(most > 0) ? 2 : Math.min(10, 3 - Math.floor(Math.log10(most))));
+  const few = v => (Math.abs(v) >= .1 || !v ? 2 : Math.min(8, 1 - Math.floor(Math.log10(Math.abs(v)))));
+
+  // As many decimals as the values in the file have. Averages with endless decimals do not count.
+  function places(...columns) {
+    const seen = new Array(9).fill(0);
+    let n = 0, most = 0;
+    for (const c of columns) {
+      for (let i = 0, step = Math.max(1, Math.floor(c.length / 2000)); i < c.length; i += step) {
+        if (!Number.isFinite(c[i])) continue;
+        n++;
+        most = Math.max(most, Math.abs(c[i]));
+        for (let d = 0; d < 9; d++) if (Number(c[i].toFixed(d)) === c[i]) { seen[d]++; break; }
+      }
+    }
+    for (let d = 0, sum = 0; d < 9; d++) if ((sum += seen[d]) >= n * .95) return d;
+    return Math.min(10, Math.max(2, 5 - Math.floor(Math.log10(most || 1))));
+  }
+
+  function utc(ms, clock) {
+    if (!finite(ms) || Math.abs(ms) > 8.64e15) return DASH;
+    return new Date(ms).toISOString().replace('T', ' ').slice(0, clock === 'day' ? 10 : clock === 'second' ? 19 : 16);
+  }
+
+  function formats(m, exact) {
+    let most = m.rows ? reach(m.rows.pnl) : 0;
+    for (const path of ['summary.net_pnl', 'summary.best_trade', 'summary.worst_trade', 'metrics.all.gross_profit', 'metrics.all.gross_loss']) {
+      const v = at(m.report, path);
+      if (finite(v)) most = Math.max(most, Math.abs(v));
+    }
+    const digits = decimals(most), or = write => (v, plus) => (exact ? String(v) : write(v, plus));
+    return {
+      exact, digits,
+      fixed: (v, d, plus) => (exact ? String(v) : fixed(v, d, plus)),
+      money: or((v, plus) => fixed(v, digits, plus)),
+      short: or((v, plus) => fixed(v, Math.abs(v) >= 1e6 ? 0 : digits, plus)),
+      percent: (v, plus) => `${exact ? v : fixed(v, few(v), plus)}%`,
+      ratio: or(v => fixed(v, few(v))),
+      count: or(v => fixed(v, 0)),
+      time: v => utc(v, m.clock),
+    };
+  }
+
+  function timeframe(text, seconds) {
+    const named = typeof text === 'string' ? /^(\d*)([SDWM]?)$/i.exec(text.trim()) : null;
+    let n, unit;
+    if (named && named[0]) {
+      n = Number(named[1] || 1);
+      unit = {S: 'second', '': 'minute', D: 'day', W: 'week', M: 'month'}[named[2].toUpperCase()];
+    } else if (finite(seconds) && seconds > 0) {
+      n = seconds;
+      unit = 'second';
+    } else {
+      return '';
+    }
+    for (const [small, many, large] of [['second', 60, 'minute'], ['minute', 60, 'hour'], ['hour', 24, 'day'], ['day', 7, 'week']]) {
+      if (unit === small && n % many === 0) { n /= many; unit = large; }
+    }
+    return plural(n, unit);
+  }
+
+  // ---- what the page says --------------------------------------------------------------------
+  // How the total deals with the trades that were still open when the prices ended.
+  function openText(m) {
+    const {total, open, included} = m.count;
+    if (included) return open ? `${fixed(open, 0)} of them still open at the end` : m.rows ? '' : 'with those still open at the end';
+    return open ? `${fixed(open, 0)} ${total ? 'more ' : ''}still open at the end` : '';
+  }
+
+  function countText(m) {
+    const {total, included} = m.count;
+    return total === undefined ? '' : [plural(total, m.rows && !included ? 'closed trade' : 'trade'), openText(m)].filter(Boolean).join(', ');
+  }
+
+  function facts(m) {
+    const input = object(m.report.input) || {}, run = object(m.report.applied_runtime) || {};
+    const bars = [input.bars, at(m.report, 'summary.bars_processed')].find(finite);
+    const chart = timeframe(run.input_tf, run.input_tf_seconds), own = timeframe(run.script_tf, run.script_tf_seconds);
+    const moment = (text, ms) => (typeof text === 'string' ? text.replace(/ UTC$/, '') : finite(ms) ? utc(ms) : '');
+    const from = moment(input.first_time, input.first_ts), to = moment(input.last_time, input.last_ts);
+    const said = [];
+    if (bars !== undefined) {
+      said.push(plural(bars, 'bar') + (chart ? ` of ${chart}` : '') + (typeof input.ohlcv === 'string' ? ` from ${input.ohlcv}` : '') + (from && to ? `, ${from} to ${to} UTC` : ''));
+      if (run.script_tf_ratio > 1 && own) said.push(`The strategy ran on bars of ${own} made from them`);
+    }
+    // A run on a chosen stretch also reads the bars before it, to warm the strategy up.
+    const part = object(at(m.report, 'report_window.window')) || {};
+    if (finite(part.first_data_ms) && finite(part.last_data_ms) && (part.first_data_ms !== input.first_ts || part.last_data_ms !== input.last_ts)) {
+      said.push(`Trades, curve and figures cover ${utc(part.first_data_ms)} to ${utc(part.last_data_ms)} UTC`);
+    }
+    if (countText(m)) said.push(countText(m));
+    return said.map(s => `${s}.`).join(' ');
+  }
+
+  // The inputs and overrides that were set for the run, in the order of the file.
+  function settings(report) {
+    const list = key => Object.entries(object(report[key]) || {}).map(([name, v]) => [name, typeof v === 'object' ? JSON.stringify(v) : String(v)]);
+    return {inputs: list('applied_inputs'), overrides: list('applied_overrides')};
+  }
+
+  const WHY = {
+    profit_factor: 'nothing lost', avg_win: 'no winner', largest_win: 'no winner', avg_loss: 'no loser', largest_loss: 'no loser',
+    ratio_avg_win_avg_loss: 'no loser', sharpe_tv: 'needs two monthly returns that differ', sortino_tv: 'needs two monthly returns, one of them poor',
+    sharpe_bar: 'needs two returns that differ', sortino_bar: 'needs two returns, one of them poor', cagr: 'no time passed or no money left',
+    calmar: 'no drawdown', recovery_factor: 'no drawdown', buy_hold_return: 'no price to start from',
+  };
+
+  function figures(m, f) {
+    const get = path => at(m.report, path), out = [];
+    const none = m.count.total === 0 ? 'no closed trade' : '';
+    // A note is made of words and of numbers of the file, which can be pointed at like the figure itself.
+    const told = (path, write) => ({path, value: get(path), text: write(get(path))});
+    const share = (path, before, after, signed) => (finite(get(path)) ? [before, told(path, v => f.percent(v, signed)), after] : []);
+    const pair = (before, a, between, b, after, write) => (finite(get(a)) && finite(get(b)) ? [before, told(a, write), between, told(b, write), after] : []);
+    const add = (id, name, paths, write, why, note, signed) => {
+      const path = paths.find(p => get(p) !== undefined) || paths[0], value = get(path);
+      const parts = (finite(value) ? note(path) : [value === undefined ? 'not in this file' : why]).filter(Boolean);
+      out.push({
+        id, name, path, value, text: finite(value) ? write(value) : DASH, parts, note: parts.map(part => part.text || part).join(''),
+        tone: signed && value > 0 ? 'gain' : signed && value < 0 ? 'loss' : '', trade: -1,
+      });
+    };
+    const plus = v => f.short(v, true);
+    add('net', 'Net profit', ['summary.net_pnl', 'metrics.all.net_profit'], plus, 'no number in the file',
+      () => share('metrics.all.net_profit_pct', '', ' of the starting capital', true), true);
+    add('fall', 'Deepest drawdown', ['metrics.equity.max_equity_drawdown', 'summary.max_drawdown'], v => f.short(Math.abs(v)), 'no number in the file',
+      path => (path === 'summary.max_drawdown' ? ['from closed trades'] : ['open profit counted', ...share('metrics.equity.max_equity_drawdown_pct', ', at most ', ' below a peak')]));
+    add('trades', 'Trades', ['summary.total_trades', 'metrics.all.num_trades'], f.count, 'no number in the file', () => {
+      const sides = pair('', 'metrics.longs.num_trades', ' long, ', 'metrics.shorts.num_trades', ' short', f.count), still = openText(m);
+      return [...sides, sides.length && still ? ', ' : '', still];
+    });
+    add('winners', 'Winners', ['metrics.all.percent_profitable', 'summary.win_rate_pct'], v => f.percent(v), none || 'no number in the file', path => {
+      const [wins, trades] = path === 'summary.win_rate_pct' ? ['summary.wins', 'summary.total_trades'] : ['metrics.all.num_wins', 'metrics.all.num_trades'];
+      return none ? [none] : pair('', wins, ' of ', trades, '', f.count);
+    });
+    add('factor', 'Profit factor', ['metrics.all.profit_factor'], f.ratio, none || WHY.profit_factor,
+      () => pair('won ', 'metrics.all.gross_profit', ', lost ', 'metrics.all.gross_loss', '', v => f.short(v)));
+    add('best', 'Best trade', ['summary.best_trade'], plus, none || 'no number in the file', () => [none], true);
+    add('worst', 'Worst trade', ['summary.worst_trade'], plus, none || 'no number in the file', () => [none], true);
+    add('average', 'Average trade', ['metrics.all.avg_trade', 'summary.avg_trade'], plus, none || 'no number in the file',
+      () => (none ? [none] : share('metrics.all.avg_trade_pct', '', ' of its entry value', true)), true);
+    add('sharpe', 'Sharpe ratio', ['metrics.equity.sharpe_tv'], f.ratio, none || WHY.sharpe_tv, () => ['from monthly returns']);
+    if (m.rows) {
+      for (const x of out) {
+        if ((x.id !== 'best' && x.id !== 'worst') || !finite(x.value) || none) continue;
+        for (let i = 0; i < m.rows.length && x.trade < 0; i++) if (m.rows.pnl[i] === x.value && (m.count.included || !m.rows.open[i])) x.trade = i;
+      }
+    }
+    return out;
+  }
+
+  const SIDES = [
+    ['Trades', 'num_trades', 'count'], ['Winners', 'num_wins', 'count', 'percent_profitable'], ['Losers', 'num_losses', 'count'],
+    ['Neither won nor lost', 'num_even', 'count'], ['Net profit', 'net_profit', 'signed', 'net_profit_pct'],
+    ['Gross profit', 'gross_profit', 'money', 'gross_profit_pct'], ['Gross loss', 'gross_loss', 'money', 'gross_loss_pct'],
+    ['Profit factor', 'profit_factor', 'ratio'], ['Average trade', 'avg_trade', 'signed', 'avg_trade_pct'],
+    ['Average winner', 'avg_win', 'money', 'avg_win_pct'], ['Average loser', 'avg_loss', 'money', 'avg_loss_pct'],
+    ['Average winner to average loser', 'ratio_avg_win_avg_loss', 'ratio'], ['Largest winner', 'largest_win', 'money', 'largest_win_pct'],
+    ['Largest loser', 'largest_loss', 'money', 'largest_loss_pct'], ['Expected per trade', 'expectancy', 'signed'],
+    ['Fees paid', 'commission_paid', 'money'], ['Most winners in a row', 'max_consecutive_wins', 'count'],
+    ['Most losers in a row', 'max_consecutive_losses', 'count'], ['Bars in a trade', 'avg_bars_in_trade', 'ratio'],
+    ['Bars in a winner', 'avg_bars_in_wins', 'ratio'], ['Bars in a loser', 'avg_bars_in_losses', 'ratio'],
+  ];
+  const ACCOUNT = [
+    ['Deepest drawdown', 'max_equity_drawdown', 'money', 'max_equity_drawdown_pct'], ['Highest rise', 'max_equity_runup', 'money', 'max_equity_runup_pct'],
+    ['Buying and holding instead', 'buy_hold_return', 'signed', 'buy_hold_return_pct'], ['Growth per year', 'cagr', 'growth'],
+    ['Sharpe, monthly returns', 'sharpe_tv', 'ratio'], ['Sortino, monthly returns', 'sortino_tv', 'ratio'],
+    ['Sharpe, returns per bar', 'sharpe_bar', 'ratio'], ['Sortino, returns per bar', 'sortino_bar', 'ratio'],
+    ['Growth per year to drawdown (Calmar)', 'calmar', 'ratio'], ['Net profit to drawdown', 'recovery_factor', 'ratio'],
+    ['Time in the market', 'time_in_market_pct', 'percent'], ['Open profit at the end', 'open_pl', 'signed'],
+  ];
+  function statistics(m, f) {
+    const write = {
+      count: f.count, money: v => f.money(v), signed: v => f.money(v, true), ratio: f.ratio, percent: v => f.percent(v), growth: v => f.percent(v, true),
+    };
+    const table = (list, names) => list.map(([name, key, kind, share]) => ({
+      name,
+      cells: names.map(where => {
+        const block = object(at(m.report, `metrics.${where}`)) || {}, value = block[key];
+        return {
+          path: `metrics.${where}.${key}`, value, text: finite(value) ? write[kind](value) : DASH,
+          why: value === undefined ? 'not in this file' : value === null && block.num_trades !== 0 ? WHY[key] || 'no number in the file' : '',
+          share: share && finite(block[share]) ? f.percent(block[share], kind === 'signed') : '', sharePath: `metrics.${where}.${share}`, shareValue: share && block[share],
+        };
+      }),
+    }));
+    const has = key => object(at(m.report, `metrics.${key}`));
+    return {
+      sides: has('all') || has('longs') || has('shorts') ? table(SIDES, ['all', 'longs', 'shorts']) : null,
+      empty: ['all', 'longs', 'shorts'].map(key => at(m.report, `metrics.${key}.num_trades`) === 0),
+      account: has('equity') ? table(ACCOUNT, ['equity']) : null,
+    };
+  }
+
+  // The line has one point per bar, the file's own figure was also taken inside the bars. So the line may be
+  // less deep than the figure, but never deeper.
+  function fallNote(m, f) {
+    if (!m.fall) return {verdict: 'none', text: ''};
+    const {worst, at: deepest, from} = m.fall, file = at(m.report, 'metrics.equity.max_equity_drawdown');
+    const moment = i => f.time(m.points.time[i]);
+    const plain = worst > 0
+      ? `The drawdown line has one point per bar. It is deepest on ${moment(deepest)}, ${f.money(worst)} below the peak of ${moment(from)}.`
+      : 'The drawdown line has one point per bar and never falls below an earlier peak.';
+    if (!finite(file)) return {verdict: 'alone', text: plain};
+    if (fixed(worst, f.digits) === fixed(file, f.digits)) return {verdict: 'same', text: plain};
+    if (worst < file) return {verdict: 'less', text: `${plain} The deepest drawdown of ${f.money(file)} was reached inside a bar, where the line has no point.`};
+    return {verdict: 'more', text: `${plain} This contradicts the file, which gives ${f.money(file)} as the deepest drawdown. The figure at the top is the one of the file.`};
+  }
+
+  // What the reader has to know about this particular file.
+  function notes(m, messages) {
+    const out = [];
+    if (messages) out.push('The file also holds messages of the run. They were left out.');
+    if (!object(m.report.metrics)) out.push('This file has no metrics, as in older reports: the profit factor, the Sharpe ratio and the comparison of long and short are missing. A run with the present image has them.');
+    if (m.points && m.points.skipped) out.push(`${plural(m.points.skipped, 'point')} of the curve without a time or a value ${m.points.skipped === 1 ? 'was' : 'were'} left out.`);
+    return out;
+  }
+
+  const NAMES = {pnl: 'the profit', pnl_pct: 'the profit in percent', entry_time: 'the time of entry', entry_price: 'the entry price', exit_time: 'the time of exit',
+    exit_price: 'the exit price', qty: 'the quantity', max_runup: 'the greatest gain on the way', max_drawdown: 'the greatest loss on the way', commission: 'the fee'};
+  function tradesNote(m) {
+    if (!m.rows || !m.rows.length) return '';
+    const said = [], {open, included} = m.count, missing = Object.keys(NAMES).filter(key => !m.rows.has[key]).map(key => NAMES[key]);
+    if (open) {
+      said.push(`${plural(open, 'trade')} ${open === 1 ? 'was' : 'were'} still open when the prices ended. ${open === 1 ? 'Its' : 'Their'} exit is only the last price${
+        included ? `, but reports of this version count ${open === 1 ? 'it' : 'them'} in every total` : `, and ${open === 1 ? 'it does' : 'they do'} not count among the closed trades`}.`);
+    }
+    if (missing.length) said.push(`This older report does not give ${missing.length > 1 ? `${missing.slice(0, -1).join(', ')} and ` : ''}${missing[missing.length - 1]} of a trade.`);
+    return said.join(' ');
+  }
+
+  // ---- the list of trades ----------------------------------------------------------------------
+  const KEEP = {
+    all: () => true, long: (t, i) => t.side[i] === 1, short: (t, i) => t.side[i] === 2,
+    winners: (t, i) => !t.open[i] && t.pnl[i] > 0, losers: (t, i) => !t.open[i] && t.pnl[i] < 0,
+  };
+  // Row numbers in the order asked for. A trade without the value stands last in both directions.
+  function order(t, keep, key, down) {
+    const rows = new Uint32Array(t.length), c = t[key], sign = down ? -1 : 1;
+    let n = 0;
+    for (let i = 0; i < t.length; i++) if (KEEP[keep](t, i)) rows[n++] = i;
+    return rows.subarray(0, n).sort((a, b) => {
+      const x = c[a], y = c[b];
+      if (x !== x || y !== y) return (x !== x) - (y !== y) || a - b;
+      return (x - y) * sign || a - b;
+    });
+  }
+
+  // ---- the curve ---------------------------------------------------------------------------------
+  function lower(sorted, x) {
+    let lo = 0, hi = sorted.length;
+    while (lo < hi) { const mid = (lo + hi) >> 1; if (sorted[mid] < x) lo = mid + 1; else hi = mid; }
+    return lo;
+  }
+
+  function range(values, lo, hi) {
+    let min = Infinity, max = -Infinity;
+    for (let i = lo; i < hi; i++) { if (values[i] < min) min = values[i]; if (values[i] > max) max = values[i]; }
+    return [min, max];
+  }
+
+  // For every column of pixels the first, the lowest, the highest and the last point in it, in the order
+  // of time. So no peak is lost, and the line goes on unbroken from one column to the next.
+  function thin(time, values, lo, hi, from, to, width) {
+    const out = [], scale = width / (to - from);
+    for (let i = lo; i < hi;) {
+      const column = Math.floor((time[i] - from) * scale), first = i;
+      let min = i, max = i;
+      for (i++; i < hi && Math.floor((time[i] - from) * scale) === column; i++) {
+        if (values[i] < values[min]) min = i;
+        if (values[i] > values[max]) max = i;
+      }
+      const last = i - 1, a = Math.min(min, max), b = Math.max(min, max);
+      out.push(first);
+      if (a > first) out.push(a);
+      if (b > a) out.push(b);
+      if (last > b) out.push(last);
+    }
+    return out;
+  }
+
+  // The point that is meant at a time and a value: the nearest in time, or, where several points lie
+  // within `half` of it, the one with the nearest value. So a peak that is drawn can also be read.
+  function nearest(time, values, t, value, half) {
+    let i = lower(time, t);
+    if (i === time.length || (i > 0 && t - time[i - 1] <= time[i] - t)) i--;
+    for (let k = lower(time, t - half); k < time.length && time[k] <= t + half; k++) {
+      if (Math.abs(values[k] - value) < Math.abs(values[i] - value)) i = k;
+    }
+    return i;
+  }
+
+  function ticks(min, max, about) {
+    // The round step nearest to the one asked for; the limits lie half way between two round steps.
+    const rough = (max - min) / about, power = 10 ** Math.floor(Math.log10(rough)), f = rough / power;
+    const step = (f > 7.1 ? 10 : f > 3.5 ? 5 : f > 2.2 ? 2.5 : f > 1.4 ? 2 : 1) * power, values = [];
+    for (let k = Math.ceil(min / step - 1e-9); k * step <= max + step * 1e-9; k++) values.push(k * step);
+    const top = Math.max(...values.map(Math.abs), 0), whole = x => Math.round(x) > 0 && Math.abs(x - Math.round(x)) < 1e-6;
+    // Thousands and millions are shortened where that saves digits: 10.5K, but 10,050.
+    const [unit, sign] = [[1e9, 'B', 1e7], [1e6, 'M', 1e4], [1e3, 'K', 100]].find(([u, , least]) => top >= Math.max(u, 1e4) && whole(step / least)) || [1, ''];
+    // As many decimals as tell one step from the next.
+    let digits = 0;
+    for (let s = step / unit; digits < 10 && !whole(s); s *= 10) digits++;
+    return values.map(v => ({v, text: Math.abs(v) < step / 2 ? '0' : fixed(v / unit, digits) + sign}));
+  }
+
+  const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+  function timeTicks(from, to, about) {
+    const rough = (to - from) / about, minute = 6e4, hour = 36e5, out = [];
+    const step = [1e3, 5e3, 15e3, 3e4, minute, 2 * minute, 5 * minute, 10 * minute, 15 * minute, 30 * minute, hour, 2 * hour, 3 * hour, 6 * hour, 12 * hour,
+      DAY, 2 * DAY, 7 * DAY, 14 * DAY].find(s => s >= rough);
+    if (step) {
+      const monday = step >= 7 * DAY ? 4 * DAY : 0;
+      for (let t = Math.ceil((from - monday) / step) * step + monday; t <= to; t += step) out.push(t);
+    } else {
+      const months = [1, 2, 3, 6, 12, 24, 60, 120, 240, 600].find(n => n * 30.4 * DAY >= rough) || 1200, start = new Date(from);
+      for (let n = Math.floor((start.getUTCFullYear() * 12 + start.getUTCMonth()) / months) * months; ; n += months) {
+        const t = Date.UTC(Math.floor(n / 12), n % 12, 1);
+        if (t > to) break;
+        if (t >= from) out.push(t);
+      }
+    }
+    const midnight = out.some(t => t % DAY === 0);
+    return out.map((t, i) => {
+      const d = new Date(t), day = `${d.getUTCDate()} ${MONTHS[d.getUTCMonth()]}`, year = d.getUTCFullYear();
+      const before = i ? new Date(out[i - 1]).getUTCFullYear() : 0;
+      if (step && step < DAY) {
+        if (t % DAY === 0) return {t, text: day};
+        const time = d.toISOString().slice(11, step < minute ? 19 : 16);
+        return {t, text: i || midnight ? time : `${day} ${time}`};
+      }
+      if (step) return {t, text: year === before ? day : `${day} ${year}`};
+      return {t, text: d.getUTCMonth() === 0 ? String(year) : i ? MONTHS[d.getUTCMonth()] : `${MONTHS[d.getUTCMonth()]} ${year}`};
+    });
+  }
+
+  return {LARGEST, DASH, read, explain, absent, size, curve, drawdown, trades, model, fixed, decimals, few, places, reach, longest, utc, formats, timeframe, facts,
+    settings, figures, statistics, fallNote, notes, tradesNote, order, lower, range, thin, nearest, ticks, timeTicks, plural};
+})();
+</script>
+
+<script>
+'use strict';
+(() => {
+  const $ = id => document.getElementById(id);
+  const root = document.documentElement;
+  const make = (tag, className, ...inside) => { const e = document.createElement(tag); if (className) e.className = className; e.append(...inside); return e; };
+  // Does a job once in the next frame, however often it is asked for before.
+  const later = job => { let due = false; return () => { if (!due) { due = true; requestAnimationFrame(() => { due = false; job(); }); } }; };
+  const calm = matchMedia('(prefers-reduced-motion: reduce)');
+
+  let m = null;          // the open report
+  let f = null;          // how its numbers are written
+  let exact = false;     // every digit of the file
+  let messages = false;  // the file held messages beside the report
+
+  // ---- opening a file ----------------------------------------------------------------------------
+  let turn = 0;
+  async function open(file) {
+    if (!file) return;
+    const mine = ++turn;
+    $('problem').hidden = true;
+    $('busy').textContent = `Reading ${file.name} (${Core.size(file.size)})`;
+    $('busy').hidden = false;
+    // Lets the browser show the line above before the long work begins.
+    await new Promise(done => { requestAnimationFrame(() => setTimeout(done)); setTimeout(done, 250); });
+    let result;
+    try {
+      result = file.size > Core.LARGEST ? {kind: 'too-large'} : Core.read(await textOf(file));
+    } catch {
+      result = {kind: 'unreadable'};
+    }
+    if (mine !== turn) return;
+    $('busy').hidden = true;
+    if (!result.ok) return complain(result, file);
+    try {
+      show(result, file.name);
+    } catch (error) {
+      console.error(error);
+      document.body.dataset.view = 'open';
+      m = null;
+      complain({kind: 'strange', error: String(error)}, file);
+    }
+  }
+
+  // Windows PowerShell writes "> report.json" in UTF-16.
+  async function textOf(file) {
+    const [a, b] = new Uint8Array(await file.slice(0, 2).arrayBuffer());
+    const wide = a === 0xff && b === 0xfe ? 'utf-16le' : a === 0xfe && b === 0xff ? 'utf-16be' : '';
+    return wide ? new TextDecoder(wide).decode(await file.arrayBuffer()) : file.text();
+  }
+
+  function complain(result, file) {
+    const {title, advice} = Core.explain(result.kind, file.name, file.size);
+    $('problem-title').textContent = title;
+    $('problem-advice').textContent = advice;
+    $('problem-error').textContent = result.error || '';
+    $('problem-error').hidden = !result.error;
+    $('problem-code').textContent = result.code ? `Code: ${result.code}` : '';
+    $('problem-code').hidden = !result.code;
+    $('problem').hidden = false;
+    $('problem').scrollIntoView({block: 'nearest'});
+  }
+
+  function show(result, name) {
+    m = Core.model(result.report);
+    m.name = name;
+    messages = result.messages;
+    picked = cursor = -1;
+    brush = place = null;
+    sort = {key: 'n', down: false};
+    keep = 'all';
+    active = 0;
+    document.querySelector('#choice input[value="all"]').checked = true;
+    $('statistics').open = $('settings').open = false;
+    document.body.dataset.view = 'report';
+    document.title = `${name} - PineForge report`;
+    if (m.fall) stretch(-Infinity, Infinity);
+    render();
+    list.scrollTop = 0;
+    if (m.fall && !calm.matches) {
+      $('stage').classList.remove('fresh');
+      void $('stage').offsetWidth;
+      $('stage').classList.add('fresh');
+    }
+    window.scrollTo(0, 0);
+    $('name').focus({preventScroll: true});
+  }
+
+  $('understood').addEventListener('click', () => { $('problem').hidden = true; $('another').focus(); });
+  $('choose').addEventListener('click', () => $('file').click());
+  $('another').addEventListener('click', () => $('file').click());
+  $('file').addEventListener('change', e => { const [file] = e.target.files; e.target.value = ''; open(file); });
+  const files = e => e.dataTransfer && [...e.dataTransfer.types].includes('Files');
+  // As long as a file is held over the page the browser says so several times a second.
+  let away = 0;
+  const dropping = on => { clearTimeout(away); document.body.classList.toggle('dropping', on); if (on) away = setTimeout(dropping, 600, false); };
+  for (const type of ['dragenter', 'dragover']) addEventListener(type, e => { if (files(e)) { e.preventDefault(); dropping(true); } });
+  addEventListener('drop', e => {
+    if (!files(e)) return;
+    e.preventDefault();
+    dropping(false);
+    open(e.dataTransfer.files[0]);
+  });
+  $('copy').addEventListener('click', async () => {
+    let done = 'Copied';
+    try {
+      await navigator.clipboard.writeText($('command').textContent);
+    } catch {
+      getSelection().selectAllChildren($('command'));
+      done = 'Selected';
+    }
+    $('copy').textContent = done;
+    setTimeout(() => { $('copy').textContent = 'Copy'; }, 1800);
+  });
+
+  // ---- light and dark ----------------------------------------------------------------------------
+  const system = matchMedia('(prefers-color-scheme: dark)');
+  let chosen = false;
+  function theme(name) {
+    root.dataset.theme = name;
+    $('theme').setAttribute('aria-pressed', name === 'dark');
+    drawCurve();
+  }
+  $('theme').addEventListener('click', () => { chosen = true; theme(root.dataset.theme === 'dark' ? 'light' : 'dark'); });
+  system.addEventListener('change', () => { if (!chosen) theme(system.matches ? 'dark' : 'light'); });
+
+  // ---- head, figures, statistics -------------------------------------------------------------------
+  // Pointing at a number shows where it stands in the file, and how.
+  const number = (text, path, value, className) => {
+    const e = make('span', className, text);
+    e.dataset.path = path;
+    e.dataset.raw = value === undefined ? 'not in the file' : String(value);
+    return e;
+  };
+  // A sentence in which no time is broken over two lines.
+  const sentence = text => text.split(/(\d{4}-\d\d-\d\d(?: [\d:]+)?)/).map((part, i) => (i % 2 ? make('span', 'date', part) : part));
+
+  function render() {
+    f = Core.formats(m, exact);
+    renderHead();
+    renderFigures();
+    renderStatistics();
+    renderTrades();
+    renderCurve();
+  }
+
+  function renderHead() {
+    $('name').textContent = m.title || m.name;
+    $('facts').replaceChildren(m.title ? `${m.name}: ` : '', ...sentence(Core.facts(m)));
+    const {inputs, overrides} = Core.settings(m.report), some = inputs.length + overrides.length > 0;
+    $('unset').hidden = some;
+    $('settings').hidden = !some;
+    $('settings-title').textContent = `Set for this run: ${[inputs.length && Core.plural(inputs.length, 'input'), overrides.length && Core.plural(overrides.length, 'override')].filter(Boolean).join(' and ')}`;
+    const group = (name, list) => (list.length ? [make('dt', 'group', name), ...list.flatMap(([key, value]) => [make('dt', '', key), make('dd', '', value)])] : []);
+    $('settings-list').replaceChildren(...group('Inputs', inputs), ...group('Overrides', overrides));
+    $('notes').replaceChildren(...Core.notes(m, messages).map(text => make('p', '', text)));
+    const version = m.report.fingerprint?.provenance?.engine?.version_string;
+    $('writer').textContent = typeof version === 'string' ? `Report written by version ${version}.` : '';
+  }
+
+  function renderFigures() {
+    $('figures').replaceChildren(...Core.figures(m, f).map(x => {
+      const item = make('div', x.id === 'net' ? 'figure lead' : 'figure');
+      const note = make('dd', 'note', ...x.parts.map(part => (part.path ? number(part.text, part.path, part.value) : part)));
+      item.dataset.figure = x.id;
+      if (x.trade >= 0) {
+        const link = make('button', 'inline', `trade ${f.count(m.rows.n[x.trade])}`);
+        link.type = 'button';
+        link.addEventListener('click', () => { if (picked !== x.trade) pick(x.trade); reveal(x.trade); });
+        note.replaceChildren(link, m.rows.open[x.trade] ? ', still open at the end' : '');
+      }
+      item.append(make('dt', '', x.name), make('dd', `value ${x.tone}`, number(x.text, x.path, x.value)), note);
+      return item;
+    }));
+    const values = [...document.querySelectorAll('.figure .value')];
+    const widths = values.map(e => e.firstElementChild.getBoundingClientRect().width / parseFloat(getComputedStyle(e).fontSize));
+    values.forEach((e, i) => e.style.setProperty('--w', widths[i] * 1.02));
+  }
+
+  function renderStatistics() {
+    const {sides, empty, account} = Core.statistics(m, f), tables = [];
+    const table = (caption, heads, rows) => {
+      const t = make('table', '', make('caption', '', caption));
+      if (heads) {
+        t.append(make('thead', '', make('tr', '', make('td', ''), ...heads.map((name, i) => {
+          const th = make('th', '', name);
+          th.scope = 'col';
+          if (empty[i]) th.append(make('small', '', 'no closed trade'));
+          return th;
+        }))));
+      }
+      t.append(make('tbody', '', ...rows.map(row => {
+        const th = make('th', '', row.name);
+        th.scope = 'row';
+        return make('tr', '', th, ...row.cells.map(c => {
+          const td = make('td', '', number(c.text, c.path, c.value));
+          if (c.share) td.append(make('small', '', number(c.share, c.sharePath, c.shareValue)));
+          if (c.why) td.append(make('small', '', c.why));
+          return td;
+        }));
+      })));
+      return t;
+    };
+    if (sides) tables.push(table('Trades', ['All', 'Long', 'Short'], sides));
+    if (account) tables.push(table('The whole account', null, account));
+    $('tables').replaceChildren(...tables);
+    $('statistics').hidden = !tables.length;
+  }
+
+  $('digits').addEventListener('click', () => {
+    exact = !exact;
+    $('digits').textContent = exact ? 'round them again' : 'show every digit';
+    render();
+  });
+
+  function missing(where, key) {
+    const {title, advice, link} = Core.absent(m.report, key), text = make('p', '', advice);
+    if (link) {
+      const a = make('a', '', 'How to use it');
+      a.href = 'https://github.com/pineforge-4pass/pineforge-release#harness--engine-abi';
+      a.rel = 'noreferrer';
+      text.append(' ', a);
+    }
+    where.replaceChildren(make('h3', '', title), text);
+  }
+
+  // ---- the curve and the drawdown ------------------------------------------------------------------
+  const plot = $('plot'), base = $('base'), over = $('over'), tip = $('tip');
+  const SIDE = 6;      // room on the left for the dot of the first point, as in the style rules
+  const view = {from: 0, to: 1, whole: true};
+  let place = null;    // where everything was drawn last
+  let cursor = -1;     // the point that is pointed at
+  let brush = null;    // the stretch that is being chosen
+  let picked = -1;     // the marked trade
+
+  function renderCurve() {
+    const some = m.points !== null && m.points.length > 0;
+    $('stage').hidden = $('keys').hidden = $('tools').hidden = !some;
+    $('no-curve').hidden = some;
+    if (!some) missing($('no-curve'), 'equity_curve');
+    $('fall-note').replaceChildren(...sentence(Core.fallNote(m, f).text));
+    $('fall-note').hidden = !some;
+    if (!some) return;
+    $('start-key').textContent = `${m.start.name}, ${f.money(m.start.value)}`;
+    plot.setAttribute('aria-valuemax', m.points.length);
+    speak(m.points.length - 1);
+    renderMark();
+    drawCurve();
+  }
+
+  // Sets the stretch of time that is shown, never less than four bars and never past the ends of the curve.
+  function stretch(from, to) {
+    const {time, length} = m.points, first = time[0], last = time[length - 1];
+    const least = Math.min(last - first, (last - first) / Math.max(1, length - 1) * 4);
+    if (to - from < least) { const middle = (from + to) / 2; from = middle - least / 2; to = middle + least / 2; }
+    if (from < first) { to = Math.max(to, first + least); from = first; }
+    if (to > last) { from = Math.min(from, last - least); to = last; }
+    view.whole = from <= first && to >= last;
+    view.from = first === last ? first - 1 : from;
+    view.to = first === last ? last + 1 : to;
+    $('whole').hidden = view.whole;
+    $('hint').hidden = !view.whole || picked >= 0;
+  }
+  function look(from, to) { stretch(from, to); drawCurve(); }
+  const whole = () => look(-Infinity, Infinity);
+
+  function drawCurve() {
+    if (!m || !m.fall) return;
+    const w = plot.clientWidth, h = plot.clientHeight, ratio = window.devicePixelRatio || 1;
+    if (!w || !h) return;
+    for (const c of [base, over]) {
+      const [cw, ch] = [Math.round((w + SIDE) * ratio), Math.round(h * ratio)];
+      if (c.width !== cw || c.height !== ch) { c.width = cw; c.height = ch; }
+    }
+    const css = getComputedStyle(root), colour = name => css.getPropertyValue(`--${name}`).trim();
+    const [paper, ink, ink2, rule, pine, ember] = ['paper', 'ink', 'ink-2', 'rule', 'pine', 'ember'].map(colour);
+    const g = base.getContext('2d');
+    g.setTransform(ratio, 0, 0, ratio, SIDE * ratio, 0);
+    g.clearRect(-SIDE, 0, w + SIDE, h);
+    g.font = `12px ${getComputedStyle(plot).fontFamily}`;
+
+    const foot = 26, gap = 40, lowerHeight = Math.round((h - 10 - foot - gap) * .3);
+    const A = {top: 10, bottom: h - foot - lowerHeight - gap}, D = {top: h - foot - lowerHeight, bottom: h - foot};
+    $('fall-name').style.top = `${A.bottom + 12}px`;
+
+    const {time, equity, length} = m.points, depth = m.fall.depth, start = m.start.value;
+    const lo = Math.max(0, Core.lower(time, view.from) - 1), hi = Math.min(length, Core.lower(time, view.to + 1) + 1);
+    let [min, max] = Core.range(equity, lo, hi);
+    if (view.whole) { min = Math.min(min, start); max = Math.max(max, start); }
+    const air = (max - min) * .06 || Math.abs(max) * .01 || 1;
+    min -= air;
+    max += air;
+    // Below the deepest point there is room for its value.
+    const deep = Core.range(depth, lo, hi)[1], floor = deep * 1.28;
+    const moneyTicks = Core.ticks(min, max, Math.max(2, Math.round((A.bottom - A.top) / 58)));
+    const depthTicks = deep > 0 ? Core.ticks(0, deep, 2) : [{v: 0, text: '0'}];
+    const end = Math.min(length, Core.lower(time, view.to + 1)) - 1;
+    const tag = Core.fixed(equity[Math.max(0, end)], Math.abs(equity[Math.max(0, end)]) >= 1e4 ? 0 : f.digits);
+    const axis = Math.ceil(Math.max(...[tag, ...moneyTicks.map(t => t.text), ...depthTicks.map(t => t.text)].map(t => g.measureText(t).width))) + 20;
+    const wide = w - axis;
+    const X = t => (t - view.from) / (view.to - view.from) * wide;
+    const Y = v => A.bottom - (v - min) / (max - min) * (A.bottom - A.top);
+    const Z = v => D.top + (deep > 0 ? v / floor * (D.bottom - D.top) : 0);
+    place = {w, h, ratio, wide, A, D, X, Y, Z, paper, pine, ember, ink, start,
+      money: y => min + (A.bottom - y) / (A.bottom - A.top) * (max - min), fall: y => (y - D.top) / (D.bottom - D.top) * floor};
+
+    // The grid, the scale on the right and the time below.
+    g.lineWidth = 1;
+    g.strokeStyle = rule;
+    g.beginPath();
+    const crisp = v => Math.round(v) + .5;
+    const times = Core.timeTicks(view.from, view.to, Math.max(3, Math.floor(wide / 118)));
+    for (const {t} of times) { g.moveTo(crisp(X(t)), A.top); g.lineTo(crisp(X(t)), A.bottom); g.moveTo(crisp(X(t)), D.top); g.lineTo(crisp(X(t)), D.bottom); }
+    for (const {v} of moneyTicks) { g.moveTo(0, crisp(Y(v))); g.lineTo(wide, crisp(Y(v))); }
+    for (const {v} of depthTicks) { g.moveTo(0, crisp(Z(v))); g.lineTo(wide, crisp(Z(v))); }
+    g.stroke();
+    g.fillStyle = ink2;
+    g.textBaseline = 'middle';
+    const tagAt = Y(equity[Math.max(0, end)]);
+    for (const {v, text} of moneyTicks) if (Math.abs(Y(v) - tagAt) > 20) g.fillText(text, wide + 11, Y(v));
+    for (const {v, text} of depthTicks) g.fillText(text, wide + 11, Z(v));
+    let free = 0;
+    for (const {t, text} of times) {
+      const half = g.measureText(text).width / 2, x = Math.min(wide - half, Math.max(half, X(t)));
+      if (x - half < free) continue;
+      g.fillText(text, x - half, h - 9);
+      free = x + half + 12;
+    }
+
+    // The account: pine above the start, ember below it.
+    const shape = (values, height) => {
+      const line = new Path2D(), ids = Core.thin(time, values, lo, hi, view.from, view.to, wide * ratio);
+      ids.forEach((i, k) => line[k ? 'lineTo' : 'moveTo'](X(time[i]), height(values[i])));
+      return {line, ids};
+    };
+    const closed = ({line, ids}, y) => { const area = new Path2D(line); area.lineTo(X(time[ids[ids.length - 1]]), y); area.lineTo(X(time[ids[0]]), y); area.closePath(); return area; };
+    const thick = hi - lo > wide * 3 ? 1.25 : 2;
+    const account = shape(equity, Y), level = Math.min(A.bottom, Math.max(A.top, Y(start)));
+    g.lineJoin = g.lineCap = 'round';
+    const paint = (drawn, colour, top, bottom, ground) => {
+      if (bottom <= top) return;
+      g.save();
+      g.beginPath();
+      g.rect(0, top, wide, bottom - top);
+      g.clip();
+      g.fillStyle = g.strokeStyle = colour;
+      g.globalAlpha = .13;
+      g.fill(closed(drawn, ground));
+      g.globalAlpha = 1;
+      g.lineWidth = thick;
+      g.stroke(drawn.line);
+      g.restore();
+    };
+    const under = level + thick / 2;
+    paint(account, pine, A.top - 4, under, level);
+    paint(account, ember, under, A.bottom + 4, level);
+    if (Y(start) >= A.top && Y(start) <= A.bottom) {
+      g.strokeStyle = ink2;
+      g.lineWidth = 1.5;
+      g.setLineDash([6, 4]);
+      g.beginPath();
+      g.moveTo(0, level);
+      g.lineTo(wide, level);
+      g.stroke();
+      g.setLineDash([]);
+    }
+    const fall = shape(depth, Z);
+    paint(fall, ember, D.top - 2, D.bottom + 2, D.top);
+
+    // The last value on the scale, the deepest one at its place.
+    if (end >= 0) {
+      const side = equity[end] < start ? ember : pine;
+      g.fillStyle = side;
+      g.beginPath();
+      g[g.roundRect ? 'roundRect' : 'rect'](wide + 5, tagAt - 11, axis - 6, 22, 3);
+      g.fill();
+      g.fillStyle = paper;
+      g.fillText(tag, wide + 11, tagAt + .5);
+      dot(g, X(time[end]), tagAt, side, paper);
+    }
+    if (deep > 0) {
+      let i = fall.ids[0];
+      for (const k of fall.ids) if (depth[k] > depth[i]) i = k;
+      const text = f.money(depth[i]), x = X(time[i]), y = Z(depth[i]), width = g.measureText(text).width;
+      if (x >= 0 && x <= wide) {
+        dot(g, x, y, ember, paper);
+        const left = Math.min(wide - width, Math.max(0, x - width / 2));
+        g.lineWidth = 4;
+        g.strokeStyle = paper;
+        g.strokeText(text, left, y + 15);
+        g.fillStyle = ink;
+        g.fillText(text, left, y + 15);
+      }
+    }
+    drawOver();
+  }
+
+  function dot(g, x, y, colour, paper) {
+    g.beginPath();
+    g.arc(x, y, 6, 0, 7);
+    g.fillStyle = paper;
+    g.fill();
+    g.beginPath();
+    g.arc(x, y, 4, 0, 7);
+    g.fillStyle = colour;
+    g.fill();
+  }
+
+  // The marked trade, the stretch being chosen and the pointer lie on a canvas of their own: the curve stays as it is.
+  function drawOver() {
+    if (!place) return;
+    const {w, h, ratio, wide, A, D, X, Y, Z, paper, pine, ember, ink, start} = place, g = over.getContext('2d');
+    g.setTransform(ratio, 0, 0, ratio, SIDE * ratio, 0);
+    g.clearRect(-SIDE, 0, w + SIDE, h);
+    const css = getComputedStyle(root), mark = css.getPropertyValue('--mark').trim(), edge = css.getPropertyValue('--mark-edge').trim();
+    const band = (from, to) => {
+      let a = Math.max(-4, X(from)), b = Math.min(wide + 4, X(to));
+      if (b < a) return null;
+      if (b - a < 3) { a = (a + b) / 2 - 1.5; b = a + 3; }
+      for (const {top, bottom} of [A, D]) {
+        g.fillStyle = mark;
+        g.fillRect(a, top, b - a, bottom - top);
+        g.fillStyle = edge;
+        g.fillRect(a - .75, top, 1.5, bottom - top);
+        g.fillRect(b - .75, top, 1.5, bottom - top);
+      }
+      return (a + b) / 2;
+    };
+    g.save();
+    g.beginPath();
+    g.rect(0, 0, wide, h);
+    g.clip();
+    if (picked >= 0) {
+      const middle = band(m.rows.entry_time[picked], m.rows.exit_time[picked]);
+      if (middle !== null) {
+        g.beginPath();
+        g.moveTo(middle - 6, 0);
+        g.lineTo(middle + 6, 0);
+        g.lineTo(middle, 9);
+        g.fill();
+      }
+    }
+    if (brush) band(Math.min(...brush), Math.max(...brush));
+    g.restore();
+    if (cursor >= 0) {
+      const {time, equity} = m.points, x = X(time[cursor]);
+      g.fillStyle = ink;
+      g.globalAlpha = .55;
+      g.fillRect(Math.round(x), A.top, 1, A.bottom - A.top);
+      g.fillRect(Math.round(x), D.top, 1, D.bottom - D.top);
+      g.globalAlpha = 1;
+      dot(g, x, Y(equity[cursor]), equity[cursor] < start ? ember : pine, paper);
+      dot(g, x, Z(m.fall.depth[cursor]), ember, paper);
+    }
+  }
+
+  // What a screen reader says of a point.
+  function speak(i) {
+    plot.setAttribute('aria-valuenow', i + 1);
+    plot.setAttribute('aria-valuetext', `${f.time(m.points.time[i])}, account ${f.money(m.points.equity[i])}, drawdown ${f.money(m.fall.depth[i])}`);
+  }
+
+  // The values at a point, beside it.
+  function tell(y) {
+    const {time, equity, open} = m.points, i = cursor, d = m.fall.depth[i], peak = equity[i] + d;
+    const say = (id, text) => { $(id).hidden = !text; if (text) $(id).querySelector('b').textContent = text; };
+    const choosing = brush && brush[0] !== brush[1];
+    if (choosing) {
+      // The first and the last bar in the stretch.
+      const from = Core.lower(time, Math.min(...brush)), to = Core.lower(time, Math.max(...brush) + 1) - 1;
+      const bar = n => f.time(time[Math.max(0, Math.min(m.points.length - 1, n))]);
+      $('tip-time').textContent = `${bar(Math.min(from, to))} to ${bar(Math.max(from, to))}`;
+    } else {
+      $('tip-time').textContent = `${f.time(time[i])} UTC`;
+    }
+    say('tip-account', choosing ? '' : f.money(equity[i]));
+    say('tip-open', choosing || Number.isNaN(open[i]) ? '' : f.money(open[i], true));
+    say('tip-fall', choosing ? '' : f.money(d));
+    $('tip-fall').lastElementChild.textContent = d > 0 && peak > 0 ? `drawdown, ${f.percent(d / peak * 100)}` : 'drawdown';
+    $('tip-key').className = equity[i] < m.start.value ? 'key ember' : 'key';
+    tip.hidden = false;
+    const x = place.X(time[i]), width = tip.offsetWidth, height = tip.offsetHeight;
+    const left = x + 16 + width > place.w ? x - 16 - width : x + 16;
+    // It stays within the curve that is pointed at, so the name of the lower one can be read.
+    const [top, bottom] = y > place.A.bottom + 12 ? [place.D.top, place.h] : [0, place.A.bottom];
+    tip.style.transform = `translate(${Math.max(0, Math.round(left))}px, ${Math.round(Math.max(top, Math.min(bottom - height, y - height / 2)))}px)`;
+    speak(i);
+  }
+
+  function leave() {
+    cursor = -1;
+    tip.hidden = true;
+    drawOver();
+  }
+
+  let last = null, grip = null;
+  const timeAt = x => view.from + Math.min(1, Math.max(0, x / place.wide)) * (view.to - view.from);
+  const follow = later(() => {
+    if (!last || !place) return;
+    const {x, y} = last, low = y > place.A.bottom + 12, t = timeAt(x);
+    // Two pixels to each side, so that a narrow peak can be hit.
+    cursor = Core.nearest(m.points.time, low ? m.fall.depth : m.points.equity, t, low ? place.fall(y) : place.money(y), (view.to - view.from) / place.wide * 2);
+    if (grip !== null && Math.abs(x - grip) > 5) brush = [timeAt(grip), t];
+    drawOver();
+    tell(last.touch ? 0 : y);
+  });
+  const seen = e => { const r = plot.getBoundingClientRect(); last = {x: e.clientX - r.left, y: e.clientY - r.top, touch: e.pointerType === 'touch'}; follow(); };
+  plot.addEventListener('pointermove', seen);
+  plot.addEventListener('pointerdown', e => {
+    if (e.button) return;
+    plot.setPointerCapture(e.pointerId);
+    grip = e.clientX - plot.getBoundingClientRect().left;
+    brush = null;
+    seen(e);
+  });
+  plot.addEventListener('pointerup', e => {
+    if (grip === null) return;
+    const from = grip, to = e.clientX - plot.getBoundingClientRect().left;
+    grip = brush = null;
+    if (Math.abs(to - from) > 5) {
+      last = null;
+      leave();
+      look(...[timeAt(from), timeAt(to)].sort((a, b) => a - b));
+    } else {
+      seen(e);
+    }
+  });
+  plot.addEventListener('pointercancel', () => { grip = brush = last = null; leave(); });
+  plot.addEventListener('pointerleave', e => { if (e.pointerType !== 'touch' && grip === null) { last = null; leave(); } });
+  plot.addEventListener('dblclick', whole);
+  $('whole').addEventListener('click', () => { whole(); plot.focus(); });
+  addEventListener('pointerdown', e => { if (cursor >= 0 && !plot.contains(e.target)) { last = null; leave(); } });
+
+  let anchor = -1;
+  const point = () => { drawOver(); tell(place.Y(m.points.equity[cursor])); };
+  plot.addEventListener('focus', () => {
+    if (!plot.matches(':focus-visible')) return;
+    cursor = Math.max(0, Core.lower(m.points.time, view.to + 1) - 1);
+    point();
+  });
+  plot.addEventListener('blur', () => { anchor = -1; brush = null; leave(); });
+  plot.addEventListener('keydown', e => {
+    const {time, length} = m.points, first = Core.lower(time, view.from), end = Core.lower(time, view.to + 1) - 1;
+    const step = Math.max(1, Math.round((end - first) / place.wide)), was = cursor < 0 ? end : cursor;
+    const to = {ArrowLeft: was - step, ArrowRight: was + step, PageDown: was - step * 40, PageUp: was + step * 40, Home: first, End: end}[e.key];
+    if (to !== undefined) {
+      if (!e.shiftKey) { anchor = -1; brush = null; } else if (anchor < 0) anchor = was;
+      cursor = Math.min(length - 1, Math.max(0, to));
+      if (e.shiftKey) brush = [time[anchor], time[cursor]];
+      // Past the edge of an enlarged stretch the curve moves along.
+      if (time[cursor] < view.from || time[cursor] > view.to) {
+        const shift = time[cursor] < view.from ? time[cursor] - view.from : time[cursor] - view.to;
+        look(view.from + shift, view.to + shift);
+      }
+      point();
+    } else if (e.key === 'Enter' && brush) {
+      const chosen = [Math.min(...brush), Math.max(...brush)];
+      anchor = -1;
+      brush = null;
+      look(...chosen);
+      point();
+    } else if (e.key === 'Escape') {
+      if (brush) { anchor = -1; brush = null; point(); } else { whole(); if (cursor >= 0) point(); }
+    } else {
+      return;
+    }
+    e.preventDefault();
+  });
+
+  // ---- marking a trade --------------------------------------------------------------------------------
+  const canMark = i => m.fall !== null && !Number.isNaN(m.rows.entry_time[i]) && !Number.isNaN(m.rows.exit_time[i]);
+
+  function pick(i) {
+    picked = picked === i ? -1 : i;
+    renderMark();
+    drawRows();
+    if (picked < 0 || !canMark(i)) return drawOver();
+    const from = m.rows.entry_time[i], to = m.rows.exit_time[i];
+    if (from < view.from || to > view.to) {
+      const span = Math.max(view.to - view.from, (to - from) * 1.5), middle = (from + to) / 2;
+      look(middle - span / 2, middle + span / 2);
+    }
+    drawOver();
+    const r = plot.getBoundingClientRect();
+    if (r.top < 0 || r.top + r.height * .6 > innerHeight) $('curves').scrollIntoView({block: 'start', behavior: calm.matches ? 'auto' : 'smooth'});
+  }
+
+  function renderMark() {
+    const on = picked >= 0 && canMark(picked), t = m.rows;
+    $('enlarge').hidden = $('unmark').hidden = !on;
+    $('hint').hidden = on || !view.whole;
+    $('marked').textContent = on ? `Trade ${f.count(t.n[picked])}${['', ', long', ', short'][t.side[picked]]}${Number.isNaN(t.pnl[picked]) ? '' : `, ${f.money(t.pnl[picked], true)}`}` : '';
+  }
+  $('unmark').addEventListener('click', () => { pick(picked); $('list').focus({preventScroll: true}); });
+  $('enlarge').addEventListener('click', () => {
+    const from = m.rows.entry_time[picked], to = m.rows.exit_time[picked], room = (to - from) * .4;
+    look(from - room, to + room);
+  });
+
+  // ---- the list of trades --------------------------------------------------------------------------------
+  const list = $('list'), rowsBox = $('list-rows'), TALLEST = 1.5e7;
+  const COLUMNS = [
+    {key: 'n', name: '#', full: 'Number', up: true}, {key: 'side', name: 'Side', up: true, words: true},
+    {key: 'pnl', name: 'Profit', kind: 'money', signed: true}, {key: 'pnl_pct', name: 'Profit %', kind: 'percent', signed: true},
+    {key: 'entry_time', name: 'Entry', kind: 'time', up: true}, {key: 'entry_price', name: 'Entry price', kind: 'price'},
+    {key: 'exit_time', name: 'Exit', kind: 'time', up: true}, {key: 'exit_price', name: 'Exit price', kind: 'price'},
+    {key: 'qty', name: 'Quantity', kind: 'quantity'}, {key: 'max_runup', name: 'Peak gain', full: 'Greatest gain on the way', kind: 'money'},
+    {key: 'max_drawdown', name: 'Peak loss', full: 'Greatest loss on the way', kind: 'money'}, {key: 'commission', name: 'Fee', kind: 'money'},
+  ];
+  let columns = [], shown = new Uint32Array(0), sort = {key: 'n', down: false}, keep = 'all', active = 0, rowHeight = 36;
+
+  function renderTrades() {
+    const t = m.rows, some = t !== null && t.length > 0;
+    list.hidden = $('choice').hidden = $('count').hidden = !some;
+    $('no-trades').hidden = some;
+    if (!some) missing($('no-trades'), 'trades');
+    $('trades-note').textContent = Core.tradesNote(m);
+    $('trades-note').hidden = !$('trades-note').textContent;
+    if (!some) return;
+    const price = Core.places(t.entry_price, t.exit_price), quantity = Core.places(t.qty);
+    // Measures a text as it will stand in the list: a value, the mark of an open trade or the name of a column.
+    const probe = make('span');
+    const width = (text, kind) => { probe.className = `probe ${kind}`; probe.textContent = text; return probe.getBoundingClientRect().width; };
+    list.append(probe);
+    columns = COLUMNS.filter(c => c.key === 'side' || t.has[c.key] || c.key === 'n').map(c => {
+      const most = c.key === 'side' ? 0 : Core.reach(t[c.key]);
+      const digits = {money: Math.max(f.digits, Core.decimals(most)), percent: Core.few(most || 1), price, quantity}[c.kind] || 0;
+      const text = c.kind === 'time' ? f.time : v => (Number.isNaN(v) ? Core.DASH : f.fixed(v, digits, c.signed) + (c.kind === 'percent' ? '%' : ''));
+      // The longest text belongs to the greatest value; with every digit shown it can belong to any.
+      const longest = () => (c.kind === 'time' ? f.time(0) : text(-Math.abs(exact ? Core.longest(t[c.key]) : most)));
+      const need = c.key === 'side' ? width('Short', 'value') + (m.count.open ? width('open', 'tag') + 7 : 0) : width(longest().replace(/\d/g, '0'), 'value');
+      return {...c, text, px: Math.ceil(Math.max(need, width(c.name, 'name'))) + 21};
+    });
+    probe.remove();
+    list.style.setProperty('--columns', columns.map(c => `minmax(${c.px}px, ${c.px}fr)`).join(' '));
+    list.style.setProperty('--least', `${columns.reduce((sum, c) => sum + c.px, 0)}px`);
+    list.setAttribute('aria-colcount', columns.length);
+    $('list-head').replaceChildren(...columns.map((c, i) => {
+      const button = make('button', '', c.name), head = make('div', c.words ? 'words' : '', button);
+      button.type = 'button';
+      if (c.full) { button.title = c.full; button.setAttribute('aria-label', c.full); }
+      button.addEventListener('click', () => { sort = {key: c.key, down: sort.key === c.key ? !sort.down : !c.up}; arrange(); });
+      head.setAttribute('role', 'columnheader');
+      head.setAttribute('aria-colindex', i + 1);
+      return head;
+    }));
+    rowsBox.replaceChildren();
+    arrange(true);
+  }
+
+  function arrange(stay) {
+    shown = Core.order(m.rows, keep, sort.key, sort.down);
+    columns.forEach((c, i) => $('list-head').children[i].setAttribute('aria-sort', sort.key !== c.key ? 'none' : sort.down ? 'descending' : 'ascending'));
+    list.setAttribute('aria-rowcount', shown.length + 1);
+    $('count').textContent = shown.length === m.rows.length ? Core.plural(m.rows.length, 'trade') : `${Core.fixed(shown.length, 0)} of ${Core.plural(m.rows.length, 'trade')}`;
+    if (!stay) { active = 0; list.scrollTop = 0; }
+    drawRows();
+  }
+
+  // Which part of the list is seen. Browsers limit the height of an element, so a very long list is scrolled in larger steps.
+  function extent() {
+    const full = shown.length * rowHeight, tall = Math.min(full, TALLEST), seen = Math.max(rowHeight, list.clientHeight - $('list-head').offsetHeight);
+    return {full, tall, seen, scale: tall < full ? (full - seen) / (tall - seen) : 1};
+  }
+
+  // Only the rows that are seen exist, and a few above and below them.
+  function drawRows() {
+    if (!m || !m.rows || !m.rows.length) return;
+    rowHeight = parseFloat(getComputedStyle(list).getPropertyValue('--row')) || 36;
+    $('list-body').style.height = `${Math.min(shown.length * rowHeight, TALLEST) || 80}px`;
+    const {seen, scale} = extent(), top = list.scrollTop, y = top * scale;
+    const first = Math.max(0, Math.min(shown.length, Math.floor(y / rowHeight)) - 10), n = Math.min(shown.length - first, Math.ceil(seen / rowHeight) + 21);
+    if (!shown.length) {
+      rowsBox.style.transform = '';
+      rowsBox.replaceChildren(make('p', 'remark', {long: 'No long trade in this run.', short: 'No short trade in this run.', winners: 'No trade was closed with a profit.', losers: 'No trade was closed with a loss.'}[keep] || ''));
+      list.removeAttribute('aria-activedescendant');
+      return;
+    }
+    if (rowsBox.firstElementChild && rowsBox.firstElementChild.tagName === 'P') rowsBox.replaceChildren();
+    while (rowsBox.children.length > n) rowsBox.lastElementChild.remove();
+    while (rowsBox.children.length < n) {
+      const row = make('div', 'line row', ...columns.map((c, i) => { const cell = make('div', c.words ? 'words' : ''); cell.setAttribute('role', 'gridcell'); cell.setAttribute('aria-colindex', i + 1); return cell; }));
+      row.setAttribute('role', 'row');
+      rowsBox.append(row);
+    }
+    rowsBox.style.transform = `translateY(${top - y + first * rowHeight}px)`;
+    for (let k = 0; k < n; k++) fill(rowsBox.children[k], first + k);
+    if (active >= first && active < first + n) list.setAttribute('aria-activedescendant', `trade-${active}`); else list.removeAttribute('aria-activedescendant');
+  }
+
+  function fill(row, k) {
+    const t = m.rows, i = shown[k];
+    row.id = `trade-${k}`;
+    row.setAttribute('aria-rowindex', k + 2);
+    row.setAttribute('aria-selected', i === picked);
+    row.className = `line row${i === picked ? ' picked' : ''}${k === active ? ' active' : ''}`;
+    for (let j = 0; j < columns.length; j++) {
+      const c = columns[j], cell = row.children[j], v = t[c.key][i];
+      if (c.key === 'side') {
+        cell.textContent = [Core.DASH, 'Long', 'Short'][v];
+        if (t.open[i]) cell.append(make('span', 'tag', 'open'));
+      } else {
+        cell.textContent = c.text(v);
+        if (c.signed) cell.className = v > 0 ? 'gain' : v < 0 ? 'loss' : '';
+      }
+    }
+  }
+
+  function go(k) {
+    active = Math.min(shown.length - 1, Math.max(0, k));
+    const {seen, scale} = extent(), y = list.scrollTop * scale, top = active * rowHeight;
+    if (top < y) list.scrollTop = top / scale; else if (top + rowHeight > y + seen) list.scrollTop = Math.ceil((top + rowHeight - seen) / scale);
+    drawRows();
+  }
+
+  // Brings a trade into the list, wherever it stands.
+  function reveal(i) {
+    if (!shown.includes(i)) {
+      keep = 'all';
+      document.querySelector('#choice input[value="all"]').checked = true;
+      arrange();
+    }
+    go(shown.indexOf(i));
+  }
+
+  const rowOf = element => { const row = element.closest('.row'); return row ? Number(row.id.slice(6)) : -1; };
+  rowsBox.addEventListener('click', e => { const k = rowOf(e.target); if (k >= 0) { active = k; pick(shown[k]); } });
+  list.addEventListener('scroll', later(() => { hideRaw(); drawRows(); }), {passive: true});
+  list.addEventListener('keydown', e => {
+    if (e.target !== list || !shown.length) return;
+    const page = Math.max(1, Math.floor(extent().seen / rowHeight) - 1);
+    const to = {ArrowDown: active + 1, ArrowUp: active - 1, PageDown: active + page, PageUp: active - page, Home: 0, End: shown.length - 1}[e.key];
+    if (to !== undefined) go(to);
+    else if (e.key === 'Enter' || e.key === ' ') pick(shown[active]);
+    else if (e.key === 'Escape' && picked >= 0) pick(picked);
+    // The headings come next. A browser may go on from the row that was clicked last and pass them.
+    else if (e.key === 'Tab' && !e.shiftKey && !e.ctrlKey && !e.altKey && !e.metaKey) $('list-head').querySelector('button').focus();
+    else return;
+    e.preventDefault();
+  });
+  $('choice').addEventListener('change', e => { keep = e.target.value; arrange(); });
+
+  // ---- the file's own digits --------------------------------------------------------------------------------
+  const raw = $('raw');
+  let soon = 0;
+  function hideRaw() { clearTimeout(soon); raw.hidden = true; }
+  function showRaw(target) {
+    if (!m || !target.isConnected) return;
+    let el = target.closest('[data-raw]'), path, text;
+    if (el) {
+      ({path, raw: text} = el.dataset);
+    } else {
+      el = target.closest('[role="gridcell"]');
+      const k = el ? rowOf(el) : -1;
+      if (k < 0) return;
+      const i = shown[k], c = columns[[...el.parentElement.children].indexOf(el)], v = m.rows[c.key][i];
+      path = `trades[${i}].${c.key}`;
+      text = c.key === 'side' ? ['?', 'long', 'short'][v] : Number.isNaN(v) ? 'no number' : String(v);
+    }
+    raw.firstElementChild.textContent = path;
+    raw.lastElementChild.textContent = text;
+    raw.hidden = false;
+    const r = el.getBoundingClientRect(), {offsetWidth: w, offsetHeight: h} = raw;
+    const left = Math.min(innerWidth - w - 8, Math.max(8, r.left + r.width / 2 - w / 2)), top = r.top - h - 6 < 4 ? r.bottom + 6 : r.top - h - 6;
+    raw.style.transform = `translate(${Math.round(left)}px, ${Math.round(top)}px)`;
+  }
+  // A moment's rest on a number, so that nothing flickers while the pointer only passes.
+  addEventListener('pointerover', e => { hideRaw(); if (e.target instanceof Element) soon = setTimeout(showRaw, 180, e.target); });
+  addEventListener('scroll', hideRaw, {passive: true});
+
+  // ---- start ---------------------------------------------------------------------------------------------------
+  const icon = document.createElement('canvas');
+  icon.width = icon.height = 64;
+  const g = icon.getContext('2d');
+  g.scale(64 / 24, 64 / 24);
+  g.fillStyle = '#12392f';
+  g.fillRect(0, 0, 24, 24);
+  g.fillStyle = '#e9b44c';
+  g.fill(new Path2D($('tree').getAttribute('d')));
+  document.querySelector('link[rel="icon"]').href = icon.toDataURL();
+  $('theme').setAttribute('aria-pressed', root.dataset.theme === 'dark');
+  new ResizeObserver(later(() => { if (m) { drawCurve(); drawRows(); } })).observe(document.body);
+})();
+</script>
+</body>
+</html>
