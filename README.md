@@ -87,6 +87,15 @@ docker run --rm \
 - `mincontract` is the smallest number of units an order can have.
 - `session` holds the trading hours, in the local time of `timezone`. Hours without
   days mean Monday to Friday.
+- `session_holidays` names the days off and `session_corrections` the days with other
+  hours, here for a US share over November and December 2025:
+  `"session_holidays": [20251127, 20251225], "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]`.
+  Give both or neither: a short day that a list leaves out shows its daily value only on
+  the next trading day.
+- `variable_tick_size` is for a market whose price step grows with the price, such as
+  Korean and Taiwanese shares. It takes TradingView's table as one text: a step, the price
+  up to which it applies, the next step, and so on, for example
+  `"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without it, `mintick` is the only step.
 
 TradingView shows these values in the symbol's information window. The engine's page
 has [all fields](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md#instrument-metadata-pineforge_syminfo).
@@ -194,6 +203,7 @@ docker run --rm \
   only a `1` request.
 - `syminfo` is the symbol's catalog object: its `type`, `timezone`, `session`,
   `currency` and `mintick` are what `syminfo.*` reads inside the request.
+  A market with days off takes `session_holidays` and `session_corrections` here, too.
 - The chart must be its own input (`PINEFORGE_SCRIPT_TF` unset or equal to the
   input timeframe). Symbol and feed counts are unlimited by default; `PINEFORGE_MAX_SYMBOL_FEEDS` limits both counts (0 = unlimited), and `PINEFORGE_TV_COMPAT` supplies a default limit of 256 when no explicit limit is set.
 - An index or feed the harness cannot install fails the run before it starts:
