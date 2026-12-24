@@ -256,7 +256,7 @@ The old version stays available as `ghcr.io/pineforge-4pass/pineforge-release:1.
 - These calls ran with 1.16.0 and now stop the run, with exit code 4 and an error that names the call:
   - an order with an empty ID;
   - an ID that waits in one direction and is called again in the other: cancel the first order, or use another ID;
-  - a size below zero in `strategy.entry` or `strategy.order`;
+  - a size below zero that the script works out, in `strategy.entry` or `strategy.order`;
   - a `qty_percent` of 0 or less, or above 100;
   - a limit of 0 or less in a `strategy.risk` call: leave the call out if you want no limit;
   - a requested timeframe of more than 1440 minutes: write `D`, `W` or `M`.
