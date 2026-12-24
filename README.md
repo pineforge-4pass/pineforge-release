@@ -139,8 +139,9 @@ docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:
 ```
 
 Put the other commands into one line as well, without the `\` at the line ends. Write
-`| Set-Content report.json` for `> report.json`, and `> $null` for `> /dev/null`: with a
-plain `>`, Windows PowerShell saves the report in a form that many programs can't read.
+`curl.exe` for `curl`, `| Set-Content report.json` for `> report.json`, and `> $null` for
+`> /dev/null`: with a plain `>`, Windows PowerShell saves the report in a form that many
+programs can't read.
 
 ## Find better inputs, ask a question
 
