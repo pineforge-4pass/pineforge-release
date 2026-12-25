@@ -744,7 +744,9 @@ jobs:
 
   failure-report:
     needs: [tag-guard, prepare, arm64-cache, publish, notify-consumers]
-    if: ${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || contains(needs.*.result, 'failure')) }}
+    # A job that ran out of its time ends as 'cancelled', not as 'failure'. The finalizer isn't asked for that:
+    # it also ends so when a newer one takes its place in the line, and that one does its work.
+    if: ${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || contains(needs.*.result, 'failure') || needs.prepare.result == 'cancelled' || needs.arm64-cache.result == 'cancelled' || needs.publish.result == 'cancelled') }}
     # pineforge-release runs on GitHub-hosted runners; standing exception for this repository
     runs-on: ubuntu-latest
     env:
