@@ -422,7 +422,8 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
     }
     FAILURE_IF = (
         "${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || "
-        "contains(needs.*.result, 'failure')) }}"
+        "contains(needs.*.result, 'failure') || needs.prepare.result == 'cancelled' || "
+        "needs.arm64-cache.result == 'cancelled' || needs.publish.result == 'cancelled') }}"
     )
     FINALIZE_IF = (
         "${{ !cancelled() && needs.tag-guard.result == 'success' && "
@@ -2377,6 +2378,22 @@ class Arm64CacheWorkflowTest(unittest.TestCase):
                 results = {"tag-guard": "success", "prepare": "success", "arm64-cache": cache, "publish": publish}
                 context = {"needs": {name: {"result": result} for name, result in results.items()}}
                 self.assertIs(wfrun.evaluate_if(condition, context), goes_on)
+
+    def test_the_alarm_hears_a_job_that_failed_and_one_that_ran_out_of_time(self):
+        """The finalizer alone may end as 'cancelled' in silence: a newer one has taken its place."""
+        with patch.object(sys, "path", [str(REPO / "tools/release-dry-run"), *sys.path]), \
+                patch.object(sys, "dont_write_bytecode", True):
+            import wfrun
+        job = _workflow("publish.yml")["jobs"]["failure-report"]
+        quiet = dict.fromkeys(job["needs"], "success")
+        self.assertEqual(set(quiet), {"tag-guard", "prepare", "arm64-cache", "publish", "notify-consumers"})
+        cases = [("all well", {}, False), ("a stored candidate", {"arm64-cache": "skipped", "publish": "skipped"}, False)]
+        cases += [(f"{name} {result}", {name: result}, (name, result) != ("notify-consumers", "cancelled"))
+                  for name in quiet for result in ("failure", "cancelled")]
+        for label, changed, heard in cases:
+            with self.subTest(case=label):
+                context = {"needs": {name: {"result": result} for name, result in {**quiet, **changed}.items()}}
+                self.assertIs(wfrun.evaluate_if(job["if"], context), heard)
 
 
 class AppScopeTest(unittest.TestCase):

@@ -234,13 +234,13 @@ def call(name, args):
 
 
 def lookup(ctx, path):
-    v = ctx
-    for part in path.split("."):
-        if isinstance(v, dict):
-            v = v.get(part, "")
-        else:
-            return ""
-    return v
+    part, _, rest = path.partition(".")
+    if not isinstance(ctx, dict):
+        return ""
+    if part == "*":  # GitHub's object filter: the same property of each entry, as a list
+        return [lookup(v, rest) for v in ctx.values()]
+    v = ctx.get(part, "")
+    return lookup(v, rest) if rest else v
 
 
 def render(v):
