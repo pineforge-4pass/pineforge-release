@@ -251,7 +251,7 @@ The old version stays available as `ghcr.io/pineforge-4pass/pineforge-release:1.
 **What you have to change**
 
 - Hours without days: `1700-1600` now means Monday to Friday; 1.16.0 read it as every day. If your market trades at the weekend, name the days, `1700-1600:1234567`, or write `24x7`.
-- Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`), Sunday evening is no longer part of the session.
+- Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`) Friday evening counts as open, too, and a backtest warns; with the days behind it (`1900-0745,0830-1320:23456`) Friday evening is open and Sunday's is shut.
 - The variable `PINEFORGE_TV_COMPAT` is gone. A run that still sets it stops with exit code 2, and the error names the three settings to give in its place.
 - These calls ran with 1.16.0 and now stop the run, with exit code 4 and an error that names the call:
   - an order with an empty ID;
