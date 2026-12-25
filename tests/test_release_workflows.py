@@ -3074,7 +3074,8 @@ class HarnessSyncTest(unittest.TestCase):
             if isinstance(node, ast.Import):
                 modules.update(alias.name.split(".")[0] for alias in node.names)
             elif isinstance(node, ast.ImportFrom):
-                modules.add((node.module or "").split(".")[0])
+                # `from . import a` names no module: the names behind it are the files.
+                modules.update([node.module.split(".")[0]] if node.module else [alias.name for alias in node.names])
             elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("with_name", "join", "joinpath") \
                     and "__file__" in ast.unparse(node):
                 files.update(arg.value for arg in node.args if isinstance(arg, ast.Constant))
@@ -3098,6 +3099,7 @@ class HarnessSyncTest(unittest.TestCase):
 
     def test_each_way_to_name_a_file_beside_a_program_is_seen(self):
         for line in ("import ghost", "import json, ghost as g", "from ghost import a", "def f():\n    import ghost",
+                     "from . import ghost as g", "from .ghost import a",
                      'Path(__file__).with_name("ghost.py")', '(Path(__file__).resolve().parent / "ghost.py").open()',
                      'Path(__file__).parent.joinpath("ghost.py")',
                      'os.path.join(os.path.dirname(os.path.abspath(__file__)), "ghost.py")'):
