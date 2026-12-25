@@ -25,6 +25,7 @@ FILES=(
   quota_columns.py
   request_feed_inventory.py
   run_execution_observer.py
+  run_failure_codes.json
   run_json.py
   run_phase_transport.py
   run_quota.py

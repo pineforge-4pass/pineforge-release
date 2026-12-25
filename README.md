@@ -586,7 +586,7 @@ image carries `Apache-2.0`; the label does not name the codegen licence that 1.0
 
 ## Harness / engine ABI
 
-`scripts/sync-harness.sh <engine-version>` vendors exactly seventeen engine runtime
+`scripts/sync-harness.sh <engine-version>` vendors exactly eighteen engine runtime
 harness files into `docker/` from the pinned `pineforge-engine` tag, in sorted order:
 
 - `bind_compiled_inventory.py`
@@ -601,6 +601,7 @@ harness files into `docker/` from the pinned `pineforge-engine` tag, in sorted o
 - `quota_columns.py`
 - `request_feed_inventory.py`
 - `run_execution_observer.py`
+- `run_failure_codes.json`
 - `run_json.py`
 - `run_phase_transport.py`
 - `run_quota.py`
@@ -608,7 +609,7 @@ harness files into `docker/` from the pinned `pineforge-engine` tag, in sorted o
 - `selected_window_report.py`
 
 `handle-upstream.yml` syncs those files and regenerates `docker/HARNESS-SHA256SUMS`
-for the engine version it releases. The Dockerfile requires the same seventeen names
+for the engine version it releases. The Dockerfile requires the same eighteen names
 and checks their installed bytes against the sums. It also refuses to build
 when `docker/run_json.py`'s `EXPECTED_PF_ABI` differs from
 `PF_ABI_VERSION` in the bundled engine headers.
@@ -662,7 +663,7 @@ The artifact cache is writable by the image's existing user; use `--cache-dir`
 with a writable mount to retain compiled artifacts between containers.
 
 With no first argument `hpo`, the dispatcher passes every argument unchanged
-to the engine's existing `/opt/pineforge/bin/entrypoint.sh`. The seventeen engine
+to the engine's existing `/opt/pineforge/bin/entrypoint.sh`. The eighteen engine
 harness files and their byte and ABI checks remain in place.
 
 For `--target hpo`, `HPO_VERSION` is a required build argument with no default,

@@ -2,7 +2,7 @@
 """Wiring checks: the release workflows run scripts/release_pair.py where its
 rules apply and never fall back to an rc-unsafe version sort, the
 notify-consumers decision (no dispatch to the application for a prerelease) is
-run under bash, and the engine's runtime harness (seventeen files) is synced from
+run under bash, and the engine's runtime harness (eighteen files) is synced from
 the pinned engine tag by one script and checked against recorded sha256 values
 when the image is built (the Dockerfile's check is run under bash on temporary
 directories). The source mirror wiring checks use PyYAML to parse the workflows."""
@@ -2999,7 +2999,7 @@ class RedeliverWorkflowTest(unittest.TestCase):
 
 
 class HarnessSyncTest(unittest.TestCase):
-    """The release image carries exactly the engine's seventeen runtime harness files. One script holds
+    """The release image carries exactly the engine's eighteen runtime harness files. One script holds
     the list and syncs it from the pinned engine tag; the Dockerfile installs that list and checks
     the installed files against the sums the script recorded. Text checks only: nothing is fetched
     or built here."""
@@ -3014,7 +3014,7 @@ class HarnessSyncTest(unittest.TestCase):
                "pineforge_report_deadlines.py", "pineforge_report_supervise.py",
                "pineforge_result_file.py", "pineforge_sink_finalize.py", "pineforge_sink_to_json.py",
                "quota_columns.py", "request_feed_inventory.py", "run_execution_observer.py",
-               "run_json.py", "run_phase_transport.py", "run_quota.py",
+               "run_failure_codes.json", "run_json.py", "run_phase_transport.py", "run_quota.py",
                "selected_window_plan.py", "selected_window_report.py")
     SUMS = "HARNESS-SHA256SUMS"
     # The transpiler's package is the one import that lives elsewhere in the image, in pycodegen/.
@@ -3028,13 +3028,13 @@ class HarnessSyncTest(unittest.TestCase):
         cls.listed = array.group(1).split() if array else []
         cls.copied = re.findall(r"^COPY docker/(\S+)\s+/opt/pineforge/bin/(\S+)\s*$", cls.dockerfile, re.M)
 
-    def test_the_list_is_the_seventeen_engine_harness_files(self):
+    def test_the_list_is_the_eighteen_engine_harness_files(self):
         self.assertEqual(self.listed, list(self.HARNESS))
         for name in self.MODULES:
             with self.subTest(module=name):
                 self.assertIn(name, self.listed)
 
-    def test_the_seventeen_files_are_committed_in_docker(self):
+    def test_the_eighteen_files_are_committed_in_docker(self):
         for name in self.HARNESS:
             with self.subTest(file=name):
                 self.assertTrue((REPO / "docker" / name).is_file())
@@ -3105,7 +3105,7 @@ class HarnessSyncTest(unittest.TestCase):
         for name in names:
             if name.endswith("_test.py") or name.upper().startswith("README"):
                 problems.append(f"test or readme: {name}")
-        # the seventeen files, in the order of the script's list and of the build's check: none missing, extra or twice
+        # the eighteen files, in the order of the script's list and of the build's check: none missing, extra or twice
         if names != list(cls.HARNESS):
             problems.append("names")
         for digest, name in entries:
@@ -3126,7 +3126,7 @@ class HarnessSyncTest(unittest.TestCase):
         digest, name = lines[3].rstrip("\n").split("  ")
         ghost = "ghost.py"
         self.assertFalse((docker / ghost).exists(), ghost)
-        # a real file that is not one of the seventeen, with its real hash: an extra entry that is neither wrong nor absent
+        # a real file that is not one of the eighteen, with its real hash: an extra entry that is neither wrong nor absent
         extra = f"{hashlib.sha256((docker / 'Dockerfile').read_bytes()).hexdigest()}  Dockerfile\n"
         flipped = ("1" if digest[0] == "0" else "0") + digest[1:]
         forced = {
@@ -3257,7 +3257,7 @@ class HarnessBuildCheckTest(unittest.TestCase):
 
     CHECK = "sha256sum -c --strict HARNESS-SHA256SUMS"
     IMAGE_BIN = "/opt/pineforge/bin"
-    SUCCESS = "harness: the seventeen files match HARNESS-SHA256SUMS"
+    SUCCESS = "harness: the eighteen files match HARNESS-SHA256SUMS"
     SUMS = HarnessSyncTest.SUMS
     HARNESS = HarnessSyncTest.HARNESS
     TOOLS = ("bash", "grep", "ls", "sed", "sha256sum", "tr")  # bash runs the check; the rest are the check's own commands
@@ -3323,7 +3323,7 @@ class HarnessBuildCheckTest(unittest.TestCase):
         path.write_bytes("".join(f"{digest}  {name}\n" for digest, name in edit(entries)).encode("utf-8"))
 
     def _error(self, listed: list[str], present: list[str]) -> str:
-        """The line the check prints when the name lists are not the seventeen, for these two lists."""
+        """The line the check prints when the name lists are not the eighteen, for these two lists."""
         return (f"ERROR: HARNESS-SHA256SUMS lists [{' '.join(listed)}] and bin/ holds [{' '.join(present)}]; "
                 f"both must be exactly [{' '.join(self.HARNESS)}]")
 
