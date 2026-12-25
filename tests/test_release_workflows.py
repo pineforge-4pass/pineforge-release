@@ -3198,12 +3198,15 @@ class HarnessSyncTest(unittest.TestCase):
         self.assertIn("-DPINEFORGE_VERSION_SOURCE=FILE", build)
         self.assertIn("-DCMAKE_PROJECT_INCLUDE=", build)
         self.assertRegex(build, r"\bcmake --build \S+ --target pineforge-run-image\b")
+        # An engine without market profiles installs none; the copy still finds the folder then.
+        self.assertIn("mkdir -p /opt/pineforge/share/pineforge", build)
         copies = [shlex.split(body) for op, body in stages["release"].instructions
                   if op == "COPY" and body.startswith("--from=engine-run ")]
         self.assertCountEqual(copies, [
             ["--from=engine-run", path, path] for path in (
                 "/opt/pineforge/bin/pineforge-run",
                 "/opt/pineforge/lib/libpineforge_window_plan.so",
+                "/opt/pineforge/share/pineforge",  # the market profiles
             )
         ])
 
