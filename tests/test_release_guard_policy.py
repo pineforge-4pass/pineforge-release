@@ -3,7 +3,7 @@
 
 Layer 1 checks the committed pin, build wiring, and the Dockerfile's own shell
 assertion without Docker. It cannot recompute B: the render is private, so it
-checks consistency with the pin only. The documented codegen 1.9.1 pin moves
+checks consistency with the pin only. The documented codegen 2.0.0 pin moves
 only when the guard policy sets move; recompute privately.
 
 Layer 2 needs PINEFORGE_POLICY_TEST_IMAGE on a build host; optionally select
@@ -179,10 +179,10 @@ class GuardPolicyDigestTest(unittest.TestCase):
     def test_pin_file_has_exact_digest_format(self):
         self.assertEqual(len(_pin()), 64)
 
-    def test_pin_for_codegen_1_9_1(self):
+    def test_pin_for_codegen_2_0_0(self):
         """Documented pin: moves only when guard policy sets move; recompute privately."""
         self.assertEqual(
-            _pin(), "02235ead051bdd9e6a53d74fc62048f58611c11469199b9febb31cf104f433c3",
+            _pin(), "e659ebb2afcaac503cfc35f96aad847b0411fa64f10b5f7715f28b025f04465d",
         )
 
 

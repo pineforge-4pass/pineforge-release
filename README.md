@@ -6,40 +6,158 @@ runtime **plus** the bundled [`pineforge-codegen`](https://pypi.org/project/pine
 transpiler. Run a `.pine` file in, get trades out — no hosted API, source never
 leaves the box.
 
-```
-docker pull ghcr.io/pineforge-4pass/pineforge-release:latest
+## See a backtest
+
+All you need is [Docker](https://docs.docker.com/get-docker/). Copy this block into a
+terminal (on Windows, see [below](#on-windows-and-on-a-mac)). It makes a folder,
+fetches an example strategy and a week of prices from our
+[tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial),
+runs the backtest and prints the result. The first run also downloads the image.
+
+```bash
+mkdir -p pineforge-try && cd pineforge-try
+curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/btcusdt_15m_7d.csv
 docker run --rm \
   -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
   ghcr.io/pineforge-4pass/pineforge-release > report.json
+grep -o '"summary":{[^}]*}' report.json
 ```
 
-- **`strategy.pine`** — a PineScript v6 strategy (`//@version=6`; any other
-  version is rejected with exit code 5).
+The last line shows the number of trades, the wins and losses, the net profit and the
+largest drawdown. `report.json` holds the rest: every trade with its prices, the
+statistics and the equity curve.
+
+To see all of it as a page, with the curve and the list of trades, fetch this one file.
+Open it with a double click and choose your `report.json`. It works without the internet,
+and the report stays on your computer:
+
+```bash
+curl -fsSLO https://raw.githubusercontent.com/pineforge-4pass/pineforge-release/main/viewer/report.html
+```
+
+A container started with `--read-only` needs a folder on a disk, because a run writes
+its temporary files there and refuses a folder in memory such as `--tmpfs /tmp`. Add
+`--mount type=volume,dst=/var/tmp -e TMPDIR=/var/tmp`.
+
+## Run your own script
+
+Put your own two files into that folder, under the same names, and give the
+`docker run` command again.
+
+- **`strategy.pine`** — a PineScript v6 strategy (`//@version=6`). Any other version is
+  refused with exit code 5. Open an older script in TradingView's Pine Editor, convert
+  it to version 6 there, save it and run it again.
 - **`ohlcv.csv`** — a header row `timestamp,open,high,low,close,volume`, then one
-  bar per row; `timestamp` is UNIX milliseconds (UTC).
+  bar per row; `timestamp` is UNIX milliseconds (UTC). A file from TradingView's
+  "Download chart data" works as it is: show the volume on the chart before you export
+  it, and choose either UNIX timestamps or dates with a time for the time column.
 - **stdout** is the JSON report (`summary`, `trades`, `metrics`, `equity_curve`,
   `fingerprint`, ...); progress lines go to stderr, so the redirect above stays clean.
 
-A minimal strategy to try it with (any hourly or daily OHLCV file works):
+To find out whether a script is accepted, you need no prices:
 
-```pine
-//@version=6
-strategy("EMA cross", overlay=true)
-fast = ta.ema(close, 9)
-slow = ta.ema(close, 21)
-if ta.crossover(fast, slow)
-    strategy.entry("L", strategy.long)
-if ta.crossunder(fast, slow)
-    strategy.close("L")
+```bash
+docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  ghcr.io/pineforge-4pass/pineforge-release > /dev/null
 ```
 
+If something in it is refused, this prints an error with the reason. If there is no
+error, the script is accepted.
+
+## Say which market it is
+
+Unless you say otherwise, the image counts prices in steps of 0.01 and takes a coin
+that trades around the clock, in UTC. That fits some coins. It doesn't fit a currency
+pair: a fill at 1.08435 would be booked at 1.08. When your prices lie between two such
+steps, the run tells you so. Write the facts of your market into a small file,
+`market.json`, and name it in the command. For a currency pair:
+
+```json
+{"type": "forex", "currency": "USD", "mintick": 0.00001, "pointvalue": 1, "session": "1700-1700", "timezone": "America/New_York"}
 ```
-jq '.summary' report.json      # total_trades, wins, losses, net_pnl, max_drawdown, ...
+
+```bash
+docker run --rm \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
+  -v "$PWD/market.json:/in/market.json:ro" \
+  -e PINEFORGE_SYMINFO=/in/market.json \
+  ghcr.io/pineforge-4pass/pineforge-release > report.json
 ```
+
+| Market | `market.json` |
+|--------|---------------|
+| A future on a stock index | `{"type": "futures", "currency": "USD", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
+| A gold future | `{"type": "futures", "currency": "USD", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
+| A US share | `{"type": "stock", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
+| A coin | `{"type": "crypto", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
+
+- `type` is the kind of market, the word that a script reads in `syminfo.type`. Every
+  market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
+  is traded as a CFD is `"cfd"`. Everything else is written as its own kind: `"stock"`,
+  `"fund"`, `"dr"` (a depositary receipt), `"futures"`, `"forex"` or `"index"`. So
+  `syminfo.type == "crypto"` is true for a perpetual contract, too. Without `type` a
+  script reads `"crypto"`.
+- `tickerid` is the symbol with its exchange, for example `"EXCHANGE:TICKER"`. A script
+  reads all of it in `syminfo.tickerid` and what stands behind the colon in
+  `syminfo.ticker`. Without it a script reads `"UNKNOWN"` in both.
+- `currency` is what the prices are in. A script reads it in `syminfo.currency`. Without
+  it, `"USD"`.
+- `mintick` is the smallest step of the price.
+- `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
+- `mincontract` is the smallest number of units an order can have.
+- `session` holds the trading hours, in the local time of `timezone`. Hours without
+  days mean Monday to Friday.
+- `session_holidays` names the days off and `session_corrections` the days with other
+  hours, here for a US share over November and December 2025:
+  `"session_holidays": [20251127, 20251225], "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]`.
+  Give both or neither: a short day that a list leaves out shows its daily value only on
+  the next trading day.
+- `variable_tick_size` is for a market whose price step grows with the price, such as
+  Korean and Taiwanese shares. It takes TradingView's table as one text: a step, the price
+  up to which it applies, the next step, and so on, for example
+  `"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without it, `mintick` is the only step.
+
+For `type` use the words above. TradingView shows the other values in the symbol's
+information window. The engine's page
+has [all fields](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md#instrument-metadata-pineforge_syminfo).
+
+## On Windows and on a Mac
+
+Install [Docker Desktop](https://docs.docker.com/desktop/) and start it. On a Mac, the
+commands on this page then work in the Terminal as they stand. On Windows, open
+PowerShell in an empty folder. There the first block reads:
+
+```powershell
+curl.exe -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+curl.exe -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/btcusdt_15m_7d.csv
+docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" ghcr.io/pineforge-4pass/pineforge-release | Set-Content report.json
+(Select-String '"summary":\{[^}]*\}' report.json).Matches.Value
+```
+
+Put the other commands into one line as well, without the `\` at the line ends. Write
+`curl.exe` for `curl`, `| Set-Content report.json` for `> report.json`, and `> $null` for
+`> /dev/null`: with a plain `>`, Windows PowerShell saves the report in a form that many
+programs can't read.
+
+## Find better inputs, ask a question
+
+- The image also holds our optimiser,
+  [`pineforge-hpo`](https://github.com/pineforge-4pass/pineforge-hpo). It runs a script
+  with many values for its inputs. The first step is
+  `docker run --rm ghcr.io/pineforge-4pass/pineforge-release hpo compile --help`.
+- A script that is refused, a result that differs from TradingView, or a question this
+  page leaves open: [write to us](https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose).
+
+## Versions and settings
 
 `latest` is the newest stable release; pin one with `:X.Y.Z` (see
-[Image tags](#image-tags)). The image is multi-arch (`linux/amd64`, `linux/arm64`).
+[Image tags](#image-tags)). Docker keeps the image it has fetched once;
+`docker pull ghcr.io/pineforge-4pass/pineforge-release` gets the newest. The image is
+multi-arch (`linux/amd64`, `linux/arm64`).
 
 ### Knobs, modes and exit codes
 
@@ -53,14 +171,14 @@ The entrypoint (`docker/entrypoint.sh`) is configured by mounts and `-e` variabl
 | `-e PINEFORGE_INPUTS='{"Fast Length": "8"}'` | `input.*()` name → value overrides. |
 | `-e PINEFORGE_OVERRIDES='{"default_qty_value": "5"}'` | `strategy()` header overrides (`initial_capital`, `commission_value`, `pyramiding`, ...). |
 | `-e PINEFORGE_INPUT_TF`, `PINEFORGE_SCRIPT_TF` | Chart and strategy timeframe (`1`, `5`, `15`, `60`, `D`, ...). Unset input timeframe = detected from the bar timestamps; the script timeframe must be coarser than or equal to it. |
-| `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier switch (`true`/`false`, default `false`), sub-bar sample count (≥ 2, default 4) and distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). |
+| `-e PINEFORGE_BAR_MAGNIFIER`, `PINEFORGE_MAGNIFIER_SAMPLES`, `PINEFORGE_MAGNIFIER_DIST` | Bar magnifier: `true` switches it on, `false` off. Without the variable the script's `use_bar_magnifier` decides. The other two are the sub-bar sample count (≥ 2, default 4) and the distribution (`uniform`, `cosine`, `triangle`, `endpoints` (default), `front_loaded`, `back_loaded`). |
 | `-e PINEFORGE_TRADE_START_MS`, `PINEFORGE_CHART_TZ`, `PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED`, `PINEFORGE_SYMINFO`, `PINEFORGE_BENCH` (+ `_WARMUP`, `_REPEATS`) | Optional run knobs; the comments in `docker/entrypoint.sh` say what each does. |
 | `-e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json` | Other symbols' bars for `request.security` on another symbol; see [Other symbols' bars](#other-symbols-bars-pineforge_symbol_feeds). |
 
 | Exit code | Meaning |
 |-----------|---------|
 | `0` | Success (JSON report on stdout, C++ in transpile-only mode, or empty build-only stdout). |
-| `2` | A required input mount is missing or the mounted C++ is refused for lack of a matching `PINEFORGE_STRATEGY_CPP_SHA256`. |
+| `2` | A required input mount is missing, a setting is refused at the start, or the mounted C++ is refused for lack of a matching `PINEFORGE_STRATEGY_CPP_SHA256`. |
 | `3` | The generated C++ failed to compile, or copying the mounted C++ or binding the request-feed inventory failed. |
 | `4` | A backtest, compile-guard or build-only request/manifest failure; a structured `{"engine":"pineforge","error":"...","code":"<code>","args":{...}}` is printed on stdout (for example when `PINEFORGE_SCRIPT_TF` is finer than `PINEFORGE_INPUT_TF`). |
 | `5` | The transpile failed (unsupported construct, syntax error or a script that is not PineScript v6). |
@@ -70,7 +188,7 @@ variables listed under [Why this repo exists](#why-this-repo-exists)):
 
 ```
 docker inspect --format '{{ index .Config.Labels "io.pineforge.engine.version" }} {{ index .Config.Labels "io.pineforge.codegen.version" }}' \
-  ghcr.io/pineforge-4pass/pineforge-release:latest      # e.g. "1.0.0 1.0.0"
+  ghcr.io/pineforge-4pass/pineforge-release:latest      # engine and converter, always the same version
 ```
 
 ### Other symbols' bars (`PINEFORGE_SYMBOL_FEEDS`)
@@ -97,7 +215,7 @@ docker run --rm \
   -v $(pwd)/btcusdt-240.csv:/in/ohlcv.csv:ro \
   -v $(pwd)/symbols:/in/symbols:ro \
   -e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json \
-  ghcr.io/pineforge-4pass/pineforge-release:1.3.0 > report.json
+  ghcr.io/pineforge-4pass/pineforge-release > report.json
 ```
 
 - A key is the exact string the script passes at run time, exchange prefix and
@@ -111,8 +229,11 @@ docker run --rm \
   only a `1` request.
 - `syminfo` is the symbol's catalog object: its `type`, `timezone`, `session`,
   `currency` and `mintick` are what `syminfo.*` reads inside the request.
-- The chart must be its own input (`PINEFORGE_SCRIPT_TF` unset or equal to the
-  input timeframe). Symbol and feed counts are unlimited by default; `PINEFORGE_MAX_SYMBOL_FEEDS` limits both counts (0 = unlimited), and `PINEFORGE_TV_COMPAT` supplies a default limit of 256 when no explicit limit is set.
+  `type` takes [the same words](#say-which-market-it-is) as the chart's.
+  A market with days off takes `session_holidays` and `session_corrections` here, too.
+- The chart can be its own input or be cut from finer bars (`PINEFORGE_SCRIPT_TF` above
+  the input timeframe). The number of symbols and of feeds has no limit unless you set
+  one: `PINEFORGE_MAX_SYMBOL_FEEDS=N` allows N of each, and `0` means no limit.
 - An index or feed the harness cannot install fails the run before it starts:
   exit `4`, one `{"engine":"pineforge","error":"--symbol-feeds: ...","code":"symbol_feeds_refused","args":{"reason":"..."}}` line (for example, a harness refusal).
 - What was installed is recorded as `applied_runtime.symbol_feeds`, so the
@@ -122,6 +243,39 @@ docker run --rm \
 The engine's [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
 has the full contract: bar close times (`time_close` for a session-bound
 symbol), warm-up history, the merge rule and its refusals.
+
+## Moving to 2.0.0
+
+The old version stays available as `ghcr.io/pineforge-4pass/pineforge-release:1.16.0`.
+
+**What you have to change**
+
+- Hours without days: `1700-1600` now means Monday to Friday; 1.16.0 read it as every day. If your market trades at the weekend, name the days, `1700-1600:1234567`, or write `24x7`.
+- Corn, wheat, soybeans: write `1900-0745U0830-1320`, as TradingView does. With the comma (`1900-0745,0830-1320`), Sunday evening is no longer part of the session.
+- The variable `PINEFORGE_TV_COMPAT` is gone. A run that still sets it stops with exit code 2, and the error names the three settings to give in its place.
+- These calls ran with 1.16.0 and now stop the run, with exit code 4 and an error that names the call:
+  - an order with an empty ID;
+  - an ID that waits in one direction and is called again in the other: cancel the first order, or use another ID;
+  - a size below zero that the script works out, in `strategy.entry` or `strategy.order`;
+  - a `qty_percent` of 0 or less, or above 100;
+  - a limit of 0 or less in a `strategy.risk` call: leave the call out if you want no limit;
+  - a requested timeframe of more than 1440 minutes: write `D`, `W` or `M`.
+- Some mistakes that 1.16.0 let pass are now refused before the run, with exit code 5, such as a `strategy.exit` without any price.
+
+**What counts differently now**
+
+- Orders, margin calls and risk limits follow TradingView more closely, so trades can differ from those of 1.16.0.
+- A script that declares `use_bar_magnifier = true` runs with the bar magnifier; with 1.16.0 you had to switch it on. `-e PINEFORGE_BAR_MAGNIFIER=false` switches it off.
+- `strategy.grossloss` and `strategy.avg_losing_trade` are positive numbers.
+- `summary` in the report counts closed trades only. A position that is still open stays in the list `trades`.
+- Periods of several days, such as `"3D"`, count from the year's first trading date. On a market whose hours name all seven days, every day counts from 1 January.
+- Gold, crude oil and other markets with the hours `1800-1700`: the day and every bar count from 18:00, where trading starts. 1.16.0 counted from 17:00. If you want days from 17:00, write `1700-1700`.
+
+**New**
+
+- `market.json` takes the symbol's holidays, `"session_holidays": [20260101, 20260403]`, and days with other hours, `"session_corrections": [[20261127, "0930-1300"]]`. When a listed holiday has bars of its own, as on US index futures on Memorial Day, its first bar opens the next trading day.
+
+Every change stands in the change logs of the [engine](https://github.com/pineforge-4pass/pineforge-engine/blob/main/CHANGELOG.md) and of the [converter](https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/main/CHANGELOG.md).
 
 ## Why this repo exists
 
@@ -155,7 +309,7 @@ is the release tag, with its `v`: `v1.0.0`).
 
 ```
 {engine, codegen, HPO} releases → existing producer events → handle-upstream.yml
-  → lockstep VERSION + tag push (App) → operator dispatch on main with tag input
+  → lockstep VERSION + tag push (App) → automatic dispatch on main with tag input
   → publish.yml: guard tag shape, existence and ancestry → build verified SHA
   → release-finalize.yml: packages + facts (stable: measured release facts; prerelease: validated main snapshot) + immutable manifest
   → release-pair (compute validates; no deployment or receipt) / pineforge-release → consumer PR → own CI + E2E → merge/deploy → served receipt
@@ -165,7 +319,7 @@ is the release tag, with its `v`: `v1.0.0`).
 - `handle-upstream.yml` — receives `repository_dispatch` from engine / codegen-oss / HPO
   (`{version, prerelease, run_id}`), applies the pairing rule, sets `VERSION`,
   commits + pushes the tag (idempotent, with half-failed-release recovery and a
-  downgrade guard). Publication then needs the operator command below.
+  downgrade guard). It then starts `publish.yml` itself, unless it recovers an older release.
 - `publish.yml` — only by dispatch on `main` with a required `tag` input:
   first checks the release tag's shape, existence and reachability from main.
   It checks out the verified commit SHA, checks the pair, waits for upstream
@@ -181,7 +335,7 @@ is the release tag, with its `v`: `v1.0.0`).
 - `release-reconcile.yml` validates and repairs missed stable producer events;
   `release-receipts.yml` validates consumer evidence and repairs dropped callbacks.
 
-After the tag exists on main and `handle-upstream` is green, a user with write access runs publication or replay:
+The handler starts publication itself. For a failed start, an older release or a replay, a user with write access runs:
 `gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag=<vX.Y.Z or vX.Y.Z-rc.N>`.
 The first `tag-guard` job requires a main-ref dispatch, validates the complete
 release tag pattern, fetches tags and main with full history, and requires the
@@ -306,10 +460,9 @@ only.
 
 ## Offline runtime and TLS
 
-The 1.10.0 image uses Debian 13 (trixie), with the glibc 2.41 family and GCC 14.
+From 1.10.0 on the image uses Debian 13 (trixie), with the glibc 2.41 family and GCC 14.
 This runtime floor supplies `__isoc23_strtol`, required by the immutable amd64
-engine library; bookworm's glibc 2.36 cannot load that library. Engine, codegen
-and HPO remain at 1.10.0, with unchanged producer artifact SHA-256 pins.
+engine library; bookworm's glibc 2.36 cannot load that library.
 The engine asset triples remain `linux-x86_64` and `linux-aarch64`.
 
 The image is offline by design. The [backtest entrypoint](docker/entrypoint.sh)
@@ -378,6 +531,8 @@ Set-21 mirrors 72 source/version pairs at `v1.4.0` with `set-21.SOURCES.list`
 (set-id `c7406b891d3bc0a676d6ddb042931c6d444beaf9e919f382e581060a9a814ae4`).
 Set-22 mirrors 72 source/version pairs at `v1.4.0` with `set-22.SOURCES.list`
 (set-id `515ff97c38230d1d83788df56bfbe1bb8fb2b9f39c09b155bacb1533b39610c9`).
+Set-23 mirrors 72 source/version pairs at `v1.4.0` with `set-23.SOURCES.list`
+(set-id `7804f4edf6217bd58a002fe0916a95741ac1e83f419d3d7eb5df3abc7e88ee21`).
 The six toolchain pins map to `gcc-defaults` 1.220, `gcc-14` 14.2.0-19,
 `binutils` 2.44-3, `eigen3` 3.4.0-5, `cmake` 3.31.6-2 and `make-dfsg` 4.4.1-2.
 CMake and make remain build-only; the final inventories determine the complete
@@ -537,7 +692,9 @@ passes all six arguments to `--target hpo`; the default target does not need the
 The installed wheels' own `*.dist-info/licenses/` files are also copied to
 `/opt/pineforge/licenses/pineforge-hpo/` (`LICENSE`, `NOTICE` and
 `THIRD_PARTY_LICENSES/sobol_joe_kuo.txt`) and
-`/opt/pineforge/licenses/pineforge-codegen/` (`LICENSE`). The native source's
+`/opt/pineforge/licenses/pineforge-codegen/` (`LICENSE` and `NOTICE`). Both
+images hold the engine's own `LICENSE` and `NOTICE`, from its release archive, in
+`/opt/pineforge/licenses/pineforge-engine/`. The native source's
 dlib and CORE-MATH licences sit in HPO's `THIRD_PARTY_LICENSES/` as `dlib.txt`
 and `core_math.txt`. The runtime compiler packages, binutils and Eigen retain
 their package copyright files at `/opt/pineforge/licenses/<package>/copyright`,

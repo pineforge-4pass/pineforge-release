@@ -492,8 +492,9 @@ def _without_tzdata_package(text: str) -> str:
 
 
 def _restore_original_harness_manifest(text: str) -> str:
-    """Undo exactly the runner and harness additions for the original runtime pin."""
+    """Undo exactly the runner, licence and harness additions for the original runtime pin."""
     changes = (
+        ("COPY --from=engine  /opt/pineforge/licenses  /opt/pineforge/licenses\n", ""),
         ("COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run\n", ""),
         ("COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so "
          "/opt/pineforge/lib/libpineforge_window_plan.so\n", ""),
@@ -1146,6 +1147,48 @@ RUN --mount=type=secret,id=github_token set -eu; \
         self.assertIn('--target /opt/hpo "$wheel"', wheel)
         self.assertIn("--no-deps", wheel)
 
+    def _abi_guard(self, stage, header):
+        guards = [body for keyword, body in self.named[stage].instructions
+                  if keyword == "RUN" and "PF_ABI_VERSION" in body]
+        self.assertEqual(len(guards), 1, f"{stage} must check the installed engine ABI")
+        return guards[0].replace("/opt/pineforge/include/pineforge/pineforge.h",
+                                 shlex.quote(str(header)))
+
+    def test_vendored_harness_accepts_the_engine_2_0_0_header(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "pineforge.h"
+            header.write_text("#define PF_ABI_VERSION 10\n", encoding="utf-8")
+            script = self._abi_guard("release", header).replace(
+                "/opt/pineforge/bin/run_json.py", shlex.quote(str(REPO / "docker" / "run_json.py")))
+            done = subprocess.run(["sh", "-c", script], text=True, capture_output=True,
+                                  env={"PATH": os.defpath, "ENGINE_VERSION": "2.0.0"})
+            self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+            self.assertIn("harness ABI 10 matches engine 2.0.0", done.stdout)
+
+    def test_hpo_build_requires_the_paired_version_and_engine_abi(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            header = Path(tmp) / "pineforge.h"
+            script = self._abi_guard("hpo", header)
+            for engine, hpo, abi, allowed in (
+                    ("2.0.0", "2.0.0", 10, True),
+                    ("2.0.0", "1.16.0", 10, False),
+                    ("2.0.0", "2.0.0", 7, False),
+                    ("2.0.0", "2.0.0", None, False),
+                    ("2.0.0-rc.1", "2.0.0rc1", 10, True),
+                    ("2.0.0-rc.1", "2.0.0", 10, False)):
+                with self.subTest(engine=engine, hpo=hpo, abi=abi):
+                    header.write_text("" if abi is None else f"#define PF_ABI_VERSION {abi}\n",
+                                      encoding="utf-8")
+                    done = subprocess.run(
+                        ["sh", "-c", script], text=True, capture_output=True,
+                        env={"PATH": os.defpath, "PINEFORGE_ENGINE_VERSION": engine,
+                             "HPO_VERSION": hpo})
+                    self.assertEqual(done.returncode, 0 if allowed else 1, done.stdout + done.stderr)
+                    if not allowed:
+                        self.assertIn(f"engine {engine} requires HPO_VERSION=", done.stderr)
+                        self.assertIn(f"(got {hpo})", done.stderr)
+                        self.assertIn("PF_ABI_VERSION=10", done.stderr)
+
     def test_reachability_follows_added_copy_edges_in_the_real_dockerfile(self):
         last_header = self.stages[-1].text.splitlines()[0] + "\n"
         native_index = next(index for index, stage in enumerate(self.stages)
@@ -1482,12 +1525,17 @@ class PinnedLicenceDigestsTest(unittest.TestCase):
     """The committed manifest must pin the licence bytes of the approved snapshots.
 
     The expected values are the full SHA-256 digests of the pinned snapshots held
-    outside this repository (the HPO and codegen LICENSE files, HPO's NOTICE and its
-    bundled sobol licence). They are the independent source of truth: the manifest
+    outside this repository (LICENSE and NOTICE of the engine, codegen and HPO, and
+    HPO's bundled sobol licence). They are the independent source of truth: the manifest
     is compared against them, not against whatever a wheel happens to contain.
     """
 
     PINNED = {
+        # engine 2.0.0 names two libraries whose code it holds in a modified form.
+        "pineforge-engine/LICENSE": "dc74a379a57fcbcec7743846ba0163b7a3a344a615fb44d279a981d14e043895",
+        "pineforge-engine/NOTICE": "12be755547bdfa9688b39293079277d156a5f294a2ae9727ff27e42f3d76dea9",
+        # codegen has a NOTICE from 2.0.0 on, for the same reason.
+        "pineforge-codegen/NOTICE": "90e9cdee91319aba91d8e80f7e5901abf7b7f32ae3d0244cf9dff7b2ca2ad512",
         "pineforge-hpo/LICENSE": "1aa95beed7fc0b368872fcd1bcf6a09a0f67ef3014b5e48ae21404cb647a1136",
         # hpo 1.7.0 NOTICE: approved on 10-25;
         # the only change vs 1.6.3 is the bundled reader's path
@@ -1495,7 +1543,7 @@ class PinnedLicenceDigestsTest(unittest.TestCase):
         "pineforge-hpo/NOTICE": "fb088c51cdd2b82f2ee6488730de8334310796f124046df9679dc1e96f744d1b",
         "pineforge-hpo/THIRD_PARTY_LICENSES/sobol_joe_kuo.txt":
             "9d10226b50eeb34be0ab06bfa3392c7bd1f04bf602f9af4343295d1fd003d0e3",
-        "pineforge-codegen/LICENSE": "5f43346a79228e0ee266ea08efc6e2106d64afa9255fc360cc329903268f720e",
+        "pineforge-codegen/LICENSE": "8217ed31c39f3a283ca7db5f475bd9f11754ada27a26bb9b2b21c01b81f0a54e",
     }
 
     def test_manifest_lists_exactly_the_pinned_digests_for_these_files(self):
@@ -1530,21 +1578,18 @@ class DispatcherModuleTest(unittest.TestCase):
 
 
 class ReadmePairRuleTest(unittest.TestCase):
-    # SHA-256 of README.md lines 266-291: the "## Pairing and prereleases" section, from its heading to the
-    # credentials line ending "no personal access tokens." (the pair rule). History: lines 196-225, then lines
-    # 215-244 after the release-flow section grew by 19 lines; narrowed to lines 211-236 (the Status
-    # note left the section and four lines above it were removed); lines 254-279 after the release-flow section
-    # gained the 43-line pre-tag source-set gate; lines 266-291 after that gate gained its 12-line npm step. The prerelease spelling rule changed the
-    # prerelease bullet, which now names only the release-candidate form the publish workflow accepts; the other
-    # rule text is unchanged.
+    # SHA-256 of 26 lines of README.md: the "## Pairing and prereleases" section, from its heading to the
+    # credentials line ending "no personal access tokens." (the pair rule). The section is found by its heading,
+    # so text above it may grow.
     # A checkout in CI has no origin/main, so the rule is pinned by digest; a deliberate change of the rule changes
     # this value in the same commit.
     PAIR_RULE_SHA256 = "c126034c3081e04303688f067717a36185b594dbfbb592559980feacaa57cfd2"
 
     def test_pair_rule_section_matches_the_pinned_digest(self):
         lines = (REPO / "README.md").read_bytes().splitlines(keepends=True)
-        self.assertGreaterEqual(len(lines), 291)
-        self.assertEqual(hashlib.sha256(b"".join(lines[265:291])).hexdigest(), self.PAIR_RULE_SHA256)
+        self.assertEqual(lines.count(b"## Pairing and prereleases\n"), 1)
+        start = lines.index(b"## Pairing and prereleases\n")
+        self.assertEqual(hashlib.sha256(b"".join(lines[start:start + 26])).hexdigest(), self.PAIR_RULE_SHA256)
 
 
 if __name__ == "__main__":

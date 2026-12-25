@@ -15,6 +15,7 @@ Running this file with a sink path verifies it and prints only its trailer.
 from __future__ import annotations
 
 import argparse
+from functools import lru_cache, partial
 import hashlib
 import json
 import math
@@ -55,6 +56,11 @@ class _FloatToken(NamedTuple):
     text: str
 
 
+class _CanonicalFloatToken(_FloatToken):
+    """The token's type records the proof without changing its two fields."""
+    __slots__ = ()
+
+
 class _Descriptor(NamedTuple):
     fields: tuple[str, ...]
     types: tuple[str, ...]
@@ -77,6 +83,7 @@ _T = (
     ("entry_bar_index", "i64", "script_bar"), ("exit_bar_index", "i64", "script_bar"),
     ("open_at_end", "bool", ""), ("entry_incarnation", "u64", ""), ("close_cause", "i64", ""),
     ("entry_id", "str", ""), ("exit_id", "str", ""), ("exit_comment", "str", ""),
+    ("entry_commission", "f64?", "account_ccy"),
 )
 _O = (("row", "i64", ""), ("open_ms", "i64?", "unix_ms"), ("close_ms", "i64?", "unix_ms"))
 _V = (
@@ -131,14 +138,16 @@ def _float_token(text: str) -> _FloatToken:
     value = float(text)
     if not math.isfinite(value):
         raise SinkFormatError("non-finite JSON number")
-    return _FloatToken(value, text)
+    # Cache the proof with the conversion, but leave refusal in field order.
+    token = _CanonicalFloatToken if repr(value) == text else _FloatToken
+    return token(value, text)
 
 
 def _constant(text: str) -> Any:
     raise SinkFormatError(f"non-JSON numeric constant {text}")
 
 
-def _parse(line: bytes) -> Any:
+def _parse(line: bytes, *, parse_int=_int_token, parse_float=_float_token) -> Any:
     if not line.endswith(b"\n"):
         raise SinkFormatError("line does not end with LF")
     if len(line) > MAX_LINE_BYTES:
@@ -167,7 +176,7 @@ def _parse(line: bytes) -> Any:
                 raise SinkFormatError("whitespace or control byte outside a JSON string")
     try:
         return json.loads(body.decode("utf-8"), object_pairs_hook=_pairs,
-                          parse_int=_int_token, parse_float=_float_token, parse_constant=_constant)
+                          parse_int=parse_int, parse_float=parse_float, parse_constant=_constant)
     except SinkFormatError:
         raise
     except (UnicodeError, ValueError, RecursionError) as error:
@@ -200,6 +209,10 @@ def _header(value: Any) -> dict[str, _Descriptor]:
             columns = _O + tuple((f"v{i}", "f64?", "") for i in range(count))
         elif tag == "K":
             columns = tuple((f"c{i}", "f64?", "") for i in range(len(descriptor["fields"])))
+        elif tag == "T" and len(descriptor["fields"]) == len(_T) - 1:
+            # Retained v1 files before ABI 9 lack the entry share. Validate
+            # their exact old descriptor without inventing a missing fee.
+            columns = _T[:-1]
         else:
             columns = _FIXED[tag]
         for index, key in enumerate(("fields", "types", "units")):
@@ -216,7 +229,7 @@ def _header(value: Any) -> dict[str, _Descriptor]:
 
 def _field(value: Any, wire_type: str) -> Any:
     if value is None:
-        if wire_type.endswith("?"):
+        if wire_type.endswith("?") or wire_type == "f64":
             return None
         raise SinkFormatError("null in a non-optional column")
     kind = wire_type.rstrip("?")
@@ -225,7 +238,7 @@ def _field(value: Any, wire_type: str) -> Any:
             raise SinkFormatError(f"invalid {kind} column")
         return value
     if kind == "f64":
-        if not isinstance(value, _FloatToken) or repr(value.value) != value.text:
+        if not isinstance(value, _CanonicalFloatToken):
             raise SinkFormatError("f64 column is not the Python repr of its double")
         return value.value
     if kind == "bool":
@@ -251,7 +264,7 @@ def _record_values(items, plan):
             if type(value) is not int or abs(value) > I53_MAX or (kind == 1 and value < 0):
                 _field(value, "u64" if kind == 1 else "i64")
         elif kind == 2:
-            if not isinstance(value, _FloatToken) or repr(value.value) != value.text:
+            if not isinstance(value, _CanonicalFloatToken):
                 _field(value, "f64?")
             value = value.value
         elif kind == 3:
@@ -277,7 +290,7 @@ class RecordParser:
         self._descriptors = _header(header)
         self._equity_descriptor = self._descriptors["E"]
         self._plans = {
-            tag: tuple((_FIELD_KINDS[kind.rstrip("?")], kind.endswith("?"))
+            tag: tuple((_FIELD_KINDS[kind.rstrip("?")], kind.endswith("?") or kind == "f64")
                        for kind in descriptor.types)
             for tag, descriptor in self._descriptors.items()
         }
@@ -347,6 +360,7 @@ class SinkReader:
         self._file: BinaryIO | None = None
         self._failed = False
         self._keep_open = bool(keep_open)
+        self._parse_line = _parse
         try:
             self._file = stream if stream is not None else open(path, "rb")
             value, line = self._readline()
@@ -360,6 +374,12 @@ class SinkReader:
     @property
     def counts(self) -> dict[str, int]:
         return dict(self._counts)
+
+    def _reuse_number_tokens(self) -> None:
+        """Share immutable conversions by exact spelling within one report fold."""
+        self._parse_line = partial(
+            _parse, parse_int=lru_cache(maxsize=128)(_int_token),
+            parse_float=lru_cache(maxsize=128)(_float_token))
 
     def _refuse(self, error: Exception) -> Any:
         self._failed = True
@@ -376,7 +396,7 @@ class SinkReader:
         self._line_number += 1
         if not line:
             raise SinkFormatError("missing header or trailer")
-        return _parse(line), line
+        return self._parse_line(line), line
 
     def _finish(self, value: dict[str, Any]) -> None:
         _keys(value, ("trailer", "version", "counts", "sha256"), "trailer")
@@ -465,12 +485,24 @@ class ReplaySinkFormatError(ValueError):
 
 def _replay_bits(value):
     import struct
-    return struct.pack(">d", float(value))
+    return struct.pack(">d", math.nan if value is None or not math.isfinite(value) else value)
 
 
 def _replay_double(value):
     import struct
     return struct.unpack(">d", value)[0]
+
+
+def _closed_balances(rows):
+    """Visit the final list in order, with each sign added independently."""
+    gains = losses = 0.0
+    for sid, raw, following in rows:
+        pnl = _replay_double(raw)
+        if pnl > 0.0:
+            gains += pnl
+        else:
+            losses += pnl
+        yield sid, following, gains + losses
 
 
 def _replay_int(value, minimum=0):
@@ -525,7 +557,7 @@ def _replay_record(value, descriptors):
     require(len(value) == len(columns) + 1)
     row = value[1:]
     for item, (_, kind, _) in zip(row, columns):
-        if item is None and kind.endswith("?"):
+        if item is None and (kind.endswith("?") or kind == "f64"):
             continue
         kind = kind.rstrip("?")
         require((_replay_int(item, -I53_MAX) if kind == "i64"
@@ -544,8 +576,7 @@ def _replay_record(value, descriptors):
             require(_replay_int(index) and _replay_int(count, 1))
             require(_replay_int(child))
             require(fields == [] or fields == REPLAY_RECUT_FIELDS)
-            require(all(_replay_number(item) for item in row[7:13]))
-            require(row[7] > 0 and row[8] > 0)
+            require(all(item is None or item > 0 for item in row[7:9]))
             if fields == []:
                 require(row[13] is None and row[14] is None)
             else:
@@ -557,12 +588,17 @@ def _replay_record(value, descriptors):
         if basis == "anchor":
             require(count is None and net is None and _replay_bits(term) == _replay_bits(0.0))
         else:
-            require(_replay_int(count) and _replay_number(net))
+            require(_replay_int(count))
     return Record(tag, tuple(column[0] for column in columns), tuple(row))
 
 
 def _replay_mapping(line):
     return _replay_record(_replay_parse(line), REPLAY_COLUMNS).as_dict()
+
+
+def _operand(value):
+    """Use the native absence when replaying a calculation, never a finite substitute."""
+    return math.nan if value is None else value
 
 
 class _ReplayPrimaryStream:
@@ -638,8 +674,8 @@ class ReplaySinkReader:
                 self._db.executescript("""
                     CREATE TABLE rows(tag TEXT, seq INTEGER, payload BLOB, PRIMARY KEY(tag,seq));
                     CREATE TABLE base(tag TEXT, seq INTEGER, payload BLOB, PRIMARY KEY(tag,seq));
-                    CREATE TABLE originals(sid INTEGER PRIMARY KEY, pnl BLOB, signature BLOB,
-                                           marked INTEGER, parent TEXT);
+                    CREATE TABLE originals(sid INTEGER PRIMARY KEY, signature BLOB, marked INTEGER, parent TEXT);
+                    CREATE TABLE closes(seq INTEGER PRIMARY KEY, sid INTEGER, pnl BLOB);
                     CREATE TABLE prefixes(k INTEGER PRIMARY KEY, value BLOB);
                     CREATE TABLE parents(parent TEXT, slice INTEGER, slices INTEGER,
                                          fields TEXT, sid INTEGER, r BLOB, t BLOB);
@@ -781,16 +817,15 @@ class ReplaySinkReader:
             operands = ([r[key] for key in ("whole_qty", "whole_pnl", "whole_commission",
                          "whole_max_runup", "whole_max_drawdown")] if marked else
                         [t[key] for key in ("qty", "pnl", "commission", "max_runup", "max_drawdown")])
-            if not all(_replay_number(x) for x in operands):
-                raise ReplaySinkFormatError("replay_mismatch")
+            db.execute("INSERT INTO closes VALUES(?,?,?)", (seq, sid, _replay_bits(t["pnl"])))
             signature = b"".join(_replay_bits(x) for x in operands)
             if marked:
                 signature += b"N" if r["whole_exit_fee"] is None else _replay_bits(r["whole_exit_fee"])
             previous = db.execute(
                 "SELECT signature,marked,parent FROM originals WHERE sid=?", (sid,)).fetchone()
             if previous is None:
-                db.execute("INSERT INTO originals VALUES(?,?,?,?,?)",
-                    (sid, _replay_bits(operands[1]), signature, int(marked), parent))
+                db.execute("INSERT INTO originals VALUES(?,?,?,?)",
+                           (sid, signature, int(marked), parent))
             elif (previous[0] != signature or not marked or not previous[1] or previous[2] != parent):
                 raise ReplaySinkFormatError("settlement_operand_mismatch")
             if marked:
@@ -803,16 +838,13 @@ class ReplaySinkReader:
             _, count, first, last, distinct, lo, hi, fields_lo, fields_hi = row
             if first != 0 or last != count - 1 or distinct != count or lo != count or hi != count or fields_lo != fields_hi:
                 raise ReplaySinkFormatError("parent_coverage_invalid")
-        net, physical = 0.0, 0
-        db.execute("INSERT INTO prefixes VALUES(0,?)", (_replay_bits(net),))
-        for sid, pnl in db.execute("SELECT sid,pnl FROM originals ORDER BY sid"):
+        physical = 0
+        for (sid,) in db.execute("SELECT sid FROM originals ORDER BY sid"):
             if sid != physical:
                 raise ReplaySinkFormatError("settlement_coverage_invalid")
-            net = net + _replay_double(pnl)
             physical += 1
-            db.execute("INSERT INTO prefixes VALUES(?,?)", (physical, _replay_bits(net)))
         capital, pointvalue, final = self._scalars
-        if _replay_bits(net) != _replay_bits(final):
+        if self._closed_prefixes() != _replay_bits(final):
             raise ReplaySinkFormatError("replay_mismatch")
         for seq, q_text, e_text in db.execute(
                 "SELECT q.seq,q.payload,b.payload FROM rows q JOIN base b ON b.seq=q.seq "
@@ -825,20 +857,59 @@ class ReplaySinkReader:
                     raise ReplaySinkFormatError("q_coverage_invalid")
                 expected = capital
             else:
-                prefix = db.execute("SELECT value FROM prefixes WHERE k=?",
-                                    (q["settlement_count"],)).fetchone()
-                if prefix is None or prefix[0] != _replay_bits(q["net_profit_sum"]):
+                cutoff = q["settlement_count"]
+                if cutoff > physical or self._closed_net_at(cutoff) != _replay_bits(q["net_profit_sum"]):
                     raise ReplaySinkFormatError("replay_mismatch")
-                expected = (capital + q["equity_term"] if q["equity_basis"] == "terminal_quote"
-                            else (capital + q["net_profit_sum"]) + q["equity_term"])
-            if not _replay_number(e["equity"]) or _replay_bits(expected) != _replay_bits(e["equity"]):
+                base = _operand(capital)
+                if q["equity_basis"] != "terminal_quote":
+                    base += _operand(q["net_profit_sum"])
+                expected = base + _operand(q["equity_term"])
+            if _replay_bits(expected) != _replay_bits(e["equity"]):
                 raise ReplaySinkFormatError("replay_mismatch")
         self._validate_slices(pointvalue, primary_parser)
 
+    def _closed_prefixes(self):
+        # A physical close can have multiple final rows. A list prefix is
+        # complete only if no later row belongs to a settlement already seen.
+        db = self._db
+        net = 0.0
+        highest = -1
+        db.execute("INSERT INTO prefixes VALUES(0,?)", (_replay_bits(net),))
+        rows = db.execute(
+            "SELECT sid,pnl,min(sid) OVER (ORDER BY seq ROWS BETWEEN 1 FOLLOWING "
+            "AND UNBOUNDED FOLLOWING) FROM closes ORDER BY seq")
+        for sid, following, net in _closed_balances(rows):
+            highest = max(highest, sid)
+            if following is None or following > highest:
+                db.execute("INSERT INTO prefixes VALUES(?,?)", (highest + 1, _replay_bits(net)))
+        return _replay_bits(net)
+
+    def _closed_net_at(self, cutoff):
+        db = self._db
+        prefix = db.execute("SELECT value FROM prefixes WHERE k=?", (cutoff,)).fetchone()
+        if prefix is not None:
+            return prefix[0]
+        # A cutoff inside a permutation selects noncontiguous rows. Keep
+        # their final list order and cache the answer for repeated marks.
+        rows = db.execute("SELECT sid,pnl,NULL FROM closes WHERE sid < ? ORDER BY seq", (cutoff,))
+        net = 0.0
+        for _, _, balance in _closed_balances(rows):
+            net = balance
+        bits = _replay_bits(net)
+        db.execute("INSERT INTO prefixes VALUES(?,?)", (cutoff, bits))
+        return bits
+
     def _validate_slices(self, pointvalue, primary_parser):
+        pointvalue = _operand(pointvalue)
+
         def same(a, b):
-            if not _replay_number(a) or not _replay_number(b) or _replay_bits(a) != _replay_bits(b):
+            if _replay_bits(a) != _replay_bits(b):
                 raise ReplaySinkFormatError("replay_mismatch")
+
+        def percent(pnl, cost):
+            if not math.isfinite(cost):
+                return None
+            return (pnl / cost) * 100.0 if cost > 0 else 0.0
 
         def rounded(value):
             if value == 0 or not math.isfinite(value):
@@ -857,7 +928,7 @@ class ReplaySinkReader:
                 sources = iter(self._db.execute(
                     "SELECT sid,min(r) FROM parents WHERE parent=? GROUP BY sid ORDER BY sid", (parent,)))
                 source = next(sources, None)
-                left = _replay_mapping(source[1])["whole_qty"] if source else 0.0
+                left = _operand(_replay_mapping(source[1])["whole_qty"]) if source else 0.0
                 last_child, wanted = None, 0.0
                 for r_text, t_text in self._db.execute(
                         "SELECT r,t FROM parents WHERE parent=? ORDER BY slice", (parent,)):
@@ -878,19 +949,27 @@ class ReplaySinkReader:
                             raise ReplaySinkFormatError("parent_coverage_invalid")
                         self._db.execute("INSERT INTO used_children VALUES(?,?,?)",
                                          (parent, child, fee_operand))
-                        wanted, last_child = r["transaction_qty"], child
+                        wanted, last_child = _operand(r["transaction_qty"]), child
                     elif self._db.execute(
                             "SELECT fee FROM used_children WHERE parent=? AND child=?",
                             (parent, child)).fetchone()[0] != fee_operand:
                         raise ReplaySinkFormatError("replay_mismatch")
+                    # Interpret doubles by descriptor. Keep the fee-pair
+                    # applicability separate from its numerical operands.
+                    paired = r["whole_exit_fee"] is not None
+                    missing_charge = t["commission"] is None
+                    for data, columns in ((t, _T), (r, REPLAY_R)):
+                        for name, kind, _ in columns:
+                            if kind.rstrip("?") == "f64" and name in data:
+                                data[name] = _operand(data[name])
                     if r["recut_fields"] == []:
                         if original_child[0] != r["settlement_index"]:
                             raise ReplaySinkFormatError("replay_mismatch")
                         for name in ("qty", "pnl", "commission", "max_runup", "max_drawdown"):
                             same(t[name], r["whole_" + name])
                         same(r["transaction_qty"], r["whole_qty"])
-                        cost = (t["entry_price"] * t["qty"]) * pointvalue
-                        same(t["pnl_pct"], (t["pnl"] / cost) * 100.0 if cost > 0 else 0.0)
+                        cost = (t["entry_price"] * t["qty"]) * pointvalue + t["entry_commission"]
+                        same(t["pnl_pct"], percent(t["pnl"], cost))
                         wanted = 0.0
                         continue
                     if source is None or source[0] != r["settlement_index"]:
@@ -900,18 +979,20 @@ class ReplaySinkReader:
                     left, wanted = rounded(left - qty), rounded(wanted - qty)
                     if left <= 1e-10:
                         source = next(sources, None)
-                        left = _replay_mapping(source[1])["whole_qty"] if source else 0.0
+                        left = _operand(_replay_mapping(source[1])["whole_qty"]) if source else 0.0
                     share = qty / r["whole_qty"]
                     fee = 0.0
-                    if r["whole_exit_fee"] is not None:
-                        a = rounded(max(0.0, r["whole_commission"] - r["whole_exit_fee"]) * share)
+                    if paired:
+                        a = rounded(max(r["whole_commission"] - r["whole_exit_fee"], 0.0) * share)
                         b = rounded((r["transaction_fee"] * qty) / r["transaction_qty"])
                         fee = rounded(a + b)
+                    elif missing_charge:
+                        fee = math.nan
                     same(t["commission"], fee)
                     pnl = rounded((r["whole_pnl"] + r["whole_commission"]) * share) - fee
                     same(t["pnl"], pnl)
-                    cost = (t["entry_price"] * qty) * pointvalue
-                    same(t["pnl_pct"], (pnl / cost) * 100.0 if cost > 0 else 0.0)
+                    cost = (t["entry_price"] * qty) * pointvalue + t["entry_commission"]
+                    same(t["pnl_pct"], percent(pnl, cost))
                     same(t["max_runup"], r["whole_max_runup"] * share)
                     same(t["max_drawdown"], r["whole_max_drawdown"] * share)
                 if wanted > 1e-10 or (r["recut_fields"] != [] and source is not None):

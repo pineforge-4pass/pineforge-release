@@ -202,6 +202,7 @@ jobs:
         run: |
           python3 -m py_compile scripts/release_pair.py
           python3 -m unittest discover -s tests -p 'test_release_*.py' -v
+          python3 -m unittest discover -s tools/release-dry-run -p 'test_wfrun.py' -v
 
   description-renderer:
     needs: [authz, changes]

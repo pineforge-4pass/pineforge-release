@@ -111,7 +111,6 @@ class TrixieRuntimeDocumentationTest(unittest.TestCase):
             "Debian 13 (trixie), with the glibc 2.41 family and GCC 14",
             "`__isoc23_strtol`",
             "bookworm's glibc 2.36 cannot load that library",
-            "Engine, codegen and HPO remain at 1.10.0, with unchanged producer artifact SHA-256 pins",
             "`linux-x86_64` and `linux-aarch64`",
             "trixie image's new source set was derived from both native image inventories",
             "equal amd64/arm64 source/version sets",
@@ -127,8 +126,7 @@ class TrixieRuntimeDocumentationTest(unittest.TestCase):
         self.assert_trixie_guidance(self.readme)
 
     def test_wrong_runtime_floor_or_missing_producer_or_mirror_disclosure_is_rejected(self):
-        for fragment in ("Debian 13 (trixie)", "glibc 2.41", "remain at 1.10.0",
-                         "unchanged producer artifact SHA-256 pins",
+        for fragment in ("Debian 13 (trixie)", "glibc 2.41",
                          "verified published list and asset mirror",
                          "Both native image\nbuilds completed",
                          "source coverage checks and runtime smoke on both architectures",

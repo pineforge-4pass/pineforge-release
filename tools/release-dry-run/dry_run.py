@@ -22,6 +22,8 @@ Exits 0 when every check passes, 1 otherwise.
 from __future__ import annotations
 
 import argparse
+import copy
+import functools
 import hashlib
 import json
 import os
@@ -61,6 +63,8 @@ DECISION_CONJUNCTION = '[ "$CONSUMER" = application ] && [ "$PRERELEASE" = true 
 DECISION_MUTANT = '[ "$CONSUMER" = application ] && [ "$PRERELEASE" = never ]'
 DISPATCH_STEP = "Dispatch pineforge-release to consumer"
 DISPATCH_GUARD = "        if: steps.notify.outputs.dispatch == 'true'\n"
+# This repo's releases in the publication replay: the gh shim and the Python client read one file.
+HUB_RELEASES = "releases-pineforge-release.json"
 IDENTITY = ["-c", "user.name=dry-run", "-c", "user.email=dry-run@localhost",
             "-c", "init.defaultBranch=main", "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false"]
 
@@ -71,6 +75,280 @@ def git(*args, cwd=None, env=None, stdin=None):
     if proc.returncode != 0:
         raise RuntimeError(f"git {' '.join(map(str, args))}: {proc.stderr.strip()}")
     return proc.stdout.strip()
+
+
+@functools.lru_cache(maxsize=None)
+def producer_fixture(version):
+    """The verifier tests' artifacts of one version, built once: a second build has other archive bytes."""
+    from test_parity_bundle import TaggedEngineFixture
+    return TaggedEngineFixture(version)
+
+
+def publication_fixture_request(self, url, *, method="GET", data=None, **kwargs):
+    """External API boundary for publication replay; unknown routes fail without HTTP."""
+    from release_contract import Invalid, canonical
+    state = Path(os.environ["HARNESS_STATE"])
+    origin = state.parent / "origin.git"
+    hub, route = f"repos/{REPO}", url.removeprefix("https://api.github.com/")
+    if method == "GET" and route != hub and not route.startswith(hub + "/"):
+        # A producer's release, tag, tagged source or download.
+        producers = producer_fixture((state / "producer-version").read_text())
+        if route == url:
+            return producers.download(url, None)
+        tag = re.fullmatch(r"repos/(.+)/git/ref/tags/v.+", route)
+        return canonical({"object": {"type": "commit", "sha": producers.tag_commit(tag[1], None)}} if tag
+                         else producers.api(route))
+    if method == "GET" and (route == hub or route.startswith((hub + "/compare/", hub + "/actions/"))):
+        # Complete green main-push CI, only for the commit that origin's main really holds.
+        from test_release_main_proof import GitHubProof
+        return canonical(GitHubProof(git("rev-parse", "refs/heads/main", cwd=origin)).api(route))
+    tag = re.fullmatch(hub + r"/git/ref/tags/(v.+)", route)
+    if tag and method == "GET":
+        return canonical({"object": {"type": "commit", "sha": git("rev-parse", f"refs/tags/{tag[1]}^{{commit}}",
+                                                                 cwd=origin)}})
+    releases = json.loads((state / HUB_RELEASES).read_text())
+    if route == f"{hub}/releases?per_page=100&page=1" and method == "GET":
+        if (state / "store-read.fail").exists():
+            raise Invalid("fixture release store unavailable")
+        return canonical(releases)
+    if re.fullmatch(hub + r"/releases/[0-9]+", route) and method == "GET":
+        return canonical(next(row for row in releases if str(row["id"]) == route.rsplit("/", 1)[1]))
+    if re.fullmatch(hub + r"/releases/assets/[0-9]+", route) and method == "GET":
+        return (state / ("hub-asset-" + route.rsplit("/", 1)[1])).read_bytes()
+    issues_path = state / "publication-issues.json"
+    issues = json.loads(issues_path.read_text()) if issues_path.exists() else []
+    if route == f"{hub}/issues?state=all&per_page=100&page=1" and method == "GET":
+        return canonical(issues)
+    if route == f"{hub}/issues" and method == "POST":
+        row = {"number": len(issues) + 1, "state": "open", **data}
+        issues.append(row)
+        issues_path.write_bytes(canonical(issues))
+        wfrun.record(state, tool="github-api", action="issue create", body=data)
+        return canonical(row)
+    if re.fullmatch(hub + r"/issues/[0-9]+", route) and method == "PATCH":
+        row = next(row for row in issues if str(row["number"]) == route.rsplit("/", 1)[1])
+        row.update(data)
+        issues_path.write_bytes(canonical(issues))
+        wfrun.record(state, tool="github-api", action="issue update", body=data)
+        return canonical(row)
+    raise AssertionError(f"unmodeled publication fixture request: {method} {url}")
+
+
+class PublicationReplay:
+    """Run the handler's real steps, including policy CLI and failure reporting.
+
+    run() takes the decision as its input (arrival/decision replays cover it
+    separately); event() runs the whole job for one producer event. Git, tag
+    pushes, harness sync and shell are real; only GitHub API, App mint and
+    producer downloads use external-service fixtures.
+    """
+
+    def __init__(self, checkout, root, *, version="1.6.0", landed=None, mode="bump", retag=False,
+                 latest=None, payload_tag="v99.0.0", tag_present=True, reject_push=False):
+        self.checkout, self.root = Path(checkout), Path(root)
+        self.version, self.landed = version, landed
+        self.state, self.work, self.origin = self.root / "state", self.root / "work", self.root / "origin.git"
+        self.state.mkdir()
+        self.work.mkdir()
+        self.env = wfrun.hermetic_git(wfrun.clean_env(), self.root)
+        # A subprocess-only external-client injection leaves the production
+        # command untouched. It also forbids accidental real socket connections.
+        fixture = self.root / "python-fixture"
+        fixture.mkdir()
+        (fixture / "sitecustomize.py").write_text(
+            "import socket\n"
+            "def no_network(*args, **kwargs):\n"
+            "    raise AssertionError('real networking forbidden in publication replay')\n"
+            "socket.create_connection = no_network\n"
+            "import release_artifacts\n"
+            "from dry_run import publication_fixture_request\n"
+            "release_artifacts.Client.request = publication_fixture_request\n", encoding="utf-8")
+        self.env.update({
+            "PATH": os.pathsep.join((str(HERE / "shims"), str(Path(sys.executable).parent),
+                                     self.env.get("PATH", os.defpath))),
+            "PYTHONPATH": os.pathsep.join(map(str, (fixture, HERE, self.work / "scripts", self.checkout / "tests"))),
+            "HARNESS_STATE": str(self.state), "GITHUB_EVENT_PATH": str(self.root / "event.json"),
+            "GITHUB_STEP_SUMMARY": str(self.root / "summary"),
+            "GITHUB_RUN_ID": "42", "RELEASE_REPORT_OWNER": "", "RELEASE_REPORT_TOKEN": "",
+            "GIT_AUTHOR_NAME": "release-fixture", "GIT_AUTHOR_EMAIL": "release-fixture@localhost",
+            "GIT_COMMITTER_NAME": "release-fixture", "GIT_COMMITTER_EMAIL": "release-fixture@localhost",
+        })
+        shutil.copytree(self.checkout / "scripts", self.work / "scripts")
+        (self.work / "docker").mkdir()
+        sync = (self.work / "scripts/sync-harness.sh").read_text()
+        manifest = re.search(r"^FILES=\(\n(.*?)^\)$", sync, re.S | re.M)
+        if manifest is None:
+            raise RuntimeError("missing harness manifest")
+        http = {}
+        for name in manifest.group(1).split():
+            shutil.copyfile(self.checkout / "docker" / name, self.work / "docker" / name)
+            shutil.copyfile(self.checkout / "docker" / name, self.state / name)
+            http[f"{ENGINE_RAW}/v{version}/docker/{name}"] = {"status": 200, "file": name}
+        (self.state / "http.json").write_text(json.dumps(http))
+        rows = [] if latest is None else [{"id": 1, "tag_name": "v" + latest, "draft": False,
+                                          "assets": [{"id": 1, "name": "release-manifest.json", "state": "uploaded"}]}]
+        (self.state / HUB_RELEASES).write_text(json.dumps(rows))
+        (self.state / "producer-version").write_text(version)
+        (self.state / "actions.jsonl").touch()
+        line = rp.parse(version).line
+        current = landed or (version if retag or mode == "republish" else "0.1.25" if line == "legacy" else "1.5.9")
+        (self.work / "VERSION").write_text(current + "\n")
+        pins = landed or version
+        roles = ("engine", "codegen", "hpo") if rp.hpo_pairing(rp.parse(pins)) else ("engine", "codegen")
+        components = " + ".join(f"{role} {pins}" for role in roles)
+        git("init", "-q", "--bare", self.origin, env=self.env)
+        git("init", "-q", self.work, env=self.env)
+        git("add", "-A", cwd=self.work, env=self.env)
+        git("commit", "-q", "-m", f"chore(release): v{current} — {components}", cwd=self.work, env=self.env)
+        git("remote", "add", "origin", self.origin, cwd=self.work, env=self.env)
+        if landed or (mode == "republish" and tag_present):
+            message = f"pineforge-release v{current}\n\n" + "".join(f"{role}={pins}\n" for role in roles)
+            git("tag", "-a", "v" + current, "-m", message, cwd=self.work, env=self.env)
+        git("push", "-q", "origin", "HEAD:main", *([] if reject_push else ["--tags"]),
+            cwd=self.work, env=self.env)
+        if reject_push:
+            hook = self.origin / "hooks/pre-receive"
+            hook.write_text("#!/bin/sh\nwhile read old new ref; do\n"
+                            "  case \"$ref\" in refs/tags/*) exit 1 ;; esac\n"
+                            "done\n", encoding="utf-8")
+            hook.chmod(0o755)
+        self.context = {
+            "github": {"repository_owner": "pineforge-4pass", "token": "fixture-hub-token",
+                       "event": {"client_payload": {"tag": payload_tag, "version": payload_tag}}},
+            "vars": {"RELEASE_REPORT_OWNER": ""},
+            "secrets": {"PINEFORGE_APP_ID": "fixture-app-id", "PINEFORGE_APP_PRIVATE_KEY": "fixture-key"},
+            "steps": {
+                "app": {"outputs": {"token": "fixture-contents-token"}},
+                "decide": {"outputs": {"mode": mode, "cur_ver": version, "release": version, "engine": version,
+                                      "codegen": version, "hpo": version if rp.hpo_pairing(rp.parse(version)) else "",
+                                      "line": line, "retag": str(retag).lower(), "awaiting": "codegen"}},
+                "in": {"outputs": {"component": "engine", "version": version, "hpo_pep440": rp.parse(version).pep440}},
+                "pins": {"outputs": {"eprev": "1.5.9", "cprev": "1.5.9", "hprev": ""}},
+            },
+        }
+
+    def workflow(self, name):
+        return wfrun.yaml.load((self.checkout / ".github/workflows" / name).read_text(encoding="utf-8"),
+                               Loader=wfrun.yaml.BaseLoader)
+
+    def refs(self):
+        """Every branch and tag on origin with the object it names."""
+        return git("for-each-ref", "--format=%(refname) %(objectname)", cwd=self.origin, env=self.env)
+
+    def shell(self, step, ctx):
+        """Run one real shell step in the work tree; the process and the step's own outputs."""
+        output = self.root / "output"
+        output.write_text("")
+        env = {**self.env, "GITHUB_OUTPUT": str(output)}
+        env.update({k: wfrun.interpolate(v, ctx) for k, v in step.get("env", {}).items()})
+        done = subprocess.run(["bash", "--noprofile", "--norc", "-e", "-o", "pipefail", "-c",
+                               wfrun.interpolate(step["run"], ctx)],
+                              cwd=self.work, env=env, capture_output=True, text=True, timeout=wfrun.STEP_TIMEOUT)
+        return done, wfrun.parse_output_file(output)
+
+    def event(self, component, published):
+        """The whole handler job for COMPONENT's release event, with the PUBLISHED producers' artifacts up."""
+        v = rp.parse(self.version)
+        listed = {role: [self.landed, *([spelling] if role in published else [])]
+                  for role, spelling in (("engine", str(v)), ("codegen", v.pep440), ("hpo", v.pep440))}
+        http = json.loads((self.state / "http.json").read_text())
+        http[f"{PYPI}/json"] = {"status": 200, "body": json.dumps({"releases": listed["codegen"]})}
+        if "engine" in published:
+            for arch in ("x86_64", "aarch64"):
+                http[f"{ENGINE_DL}/v{v}/pineforge-v{v}-linux-{arch}.tar.gz"] = {"status": 200}
+        if "codegen" in published:
+            http[f"{PYPI}/{v.pep440}/json"] = {"status": 200, "body": "{}"}
+        if "hpo" in published:
+            http[f"{HPO_DL}/v{v.pep440}/pineforge_hpo-{v.pep440}-py3-none-any.whl"] = {"status": 200}
+        (self.state / "http.json").write_text(json.dumps(http))
+        for role in ("engine", "hpo"):
+            (self.state / f"releases-pineforge-{role}.json").write_text(json.dumps(
+                [{"tag_name": "v" + name, "draft": False} for name in listed[role]]))
+        return self.run(event={"action": component + "-release", "client_payload": {
+            "version": v.pep440 if component == "hpo" else str(v), "prerelease": v.prerelease, "run_id": 42}})
+
+    def run(self, *, mode=None, event=None):
+        from unittest.mock import patch
+        ctx, first = copy.deepcopy(self.context), "No-op"
+        if mode is not None:
+            ctx["steps"]["decide"]["outputs"].update(mode=mode, retag="false")
+        if event is not None:
+            # The job decides for itself; before its first shell step it only minted and checked out.
+            first = "Validate payload"
+            ctx["github"]["event"] = event
+            ctx["steps"] = {"app": ctx["steps"]["app"]}
+        (self.root / "event.json").write_text(json.dumps(ctx["github"]["event"]))
+        steps = self.workflow("handle-upstream.yml")["jobs"]["bump"]["steps"]
+        start = next(i for i, row in enumerate(steps) if row.get("name") == first)
+        mark = len((self.state / "actions.jsonl").read_text().splitlines())
+        summary = self.root / "summary"
+        summary.write_text("")
+        executed, transcript, failed = [], [], ""
+        call = wfrun.call
+
+        def status_call(name, args):
+            if name in ("success", "failure", "cancelled", "always"):
+                return {"success": not failed, "failure": bool(failed), "cancelled": False, "always": True}[name]
+            return call(name, args)
+
+        for step in steps[start:]:
+            condition = step.get("if")
+            explicit_status = re.search(r"\b(?:always|failure|success|cancelled)\s*\(", condition or "")
+            if failed and not explicit_status:
+                continue
+            with patch.object(wfrun, "call", side_effect=status_call):
+                if not wfrun.evaluate_if(condition, ctx):
+                    continue
+            name = step["name"]
+            executed.append(name)
+            sid = step.get("id")
+            if "uses" in step:
+                action = step["uses"].split("@")[0]
+                if action == "docker/login-action":
+                    continue
+                if action != "actions/create-github-app-token":
+                    raise AssertionError("unmodeled publication replay action")
+                with_ = {k: wfrun.interpolate(v, ctx) for k, v in step["with"].items()}
+                wfrun.record(self.state, tool=action, repositories=with_.get("repositories"), owner=with_.get("owner"),
+                             permissions={k: v for k, v in with_.items() if k.startswith("permission-")})
+                ctx["steps"][sid] = {"outputs": {"token": "fixture-actions-token"}}
+                continue
+            done, outputs = self.shell(step, ctx)
+            transcript.append(done.stdout + done.stderr)
+            if sid:
+                ctx["steps"][sid] = {"outputs": outputs, "outcome": "success" if done.returncode == 0 else "failure"}
+            if done.returncode and not failed and step.get("continue-on-error") != "true":
+                failed = name
+        calls = [json.loads(line) for line in (self.state / "actions.jsonl").read_text().splitlines()[mark:]]
+        return {"ok": not failed, "failed_step": failed, "steps": ctx["steps"], "executed": executed,
+                "text": "\n".join(transcript), "summary": summary.read_text(), "calls": calls}
+
+    def publish(self, start):
+        """publish.yml for one recorded start: its real gates, and whether its image job runs."""
+        jobs = self.workflow("publish.yml")["jobs"]
+        ctx = {"github": {"ref": "refs/heads/" + start["ref"], "token": "fixture-hub-token"},
+               "inputs": start["inputs"], "needs": {}}
+        for name, gates in (("tag-guard", ("Validate release tag",)),
+                            ("prepare", ("Require full main proof before candidate reuse",
+                                         "Reuse an already verified candidate"))):
+            job, ctx["steps"] = jobs[name], {}
+            if not wfrun.evaluate_if(job.get("if"), ctx):
+                raise AssertionError(f"publish.yml skipped {name}")
+            for step in [next(row for row in job["steps"] if row.get("name") == gate) for gate in gates]:
+                done, outputs = self.shell(step, ctx)
+                if done.returncode:
+                    raise AssertionError(f"{step['name']}: {done.stdout}{done.stderr}")
+                ctx["steps"][step.get("id")] = {"outputs": outputs}
+            ctx["needs"][name] = {"outputs": {k: wfrun.interpolate(v, ctx) for k, v in job["outputs"].items()}}
+        return ctx["needs"], wfrun.evaluate_if(jobs["publish"]["if"], ctx)
+
+    def store_candidate(self, raw):
+        """What a finished image job leaves behind: a draft release holding its verified candidate."""
+        rows = json.loads((self.state / HUB_RELEASES).read_text())
+        rows.append({"id": len(rows) + 1, "tag_name": "v" + self.version, "draft": True,
+                     "assets": [{"id": 2, "name": "release-candidate.json", "state": "uploaded"}]})
+        (self.state / HUB_RELEASES).write_text(json.dumps(rows))
+        (self.state / "hub-asset-2").write_bytes(raw)
 
 
 class Result:

@@ -8,6 +8,7 @@ The default entry point now runs the candidate → finalizer → completion grap
 # Run in CI or on the approved cloud host, never on a laptop.
 python3 tools/release-dry-run/dry_run.py --ready -v
 python3 tools/release-dry-run/dry_run.py --ready -k ArrivalReplay
+python3 tools/release-dry-run/dry_run.py --ready -v -k ReleaseChainReplay
 ```
 
 It executes the current handler's real validation/probe/decision shell for all
@@ -19,6 +20,31 @@ missing/failed/skipped E2E jobs and a stale facts-file clock. Mutation controls
 must detect removal of the runtime gate, early latest tags and bypassed finalizer
 dependencies. The CI aggregate `release/ready` requires this replay as well as
 the existing release/source/harness and fingerprint jobs.
+
+The default `--ready` suite also runs the handler's real post-decision shell,
+tag pushes to a local origin, the `publish-policy` CLI and failure reporter.
+It checks automatic `publish.yml` dispatch on `main` with exactly one `tag`
+input from the bump/republish output, including conflicting payload tags,
+noop/wait, older/equal/newer recovery, missing tags, rejected pushes, unreadable
+storage, and dispatch failure followed by a safe rerun. `PublicationReplay`
+injects only external API responses into subprocesses; production commands have
+no fixture-success branch. The shim records whether the tag was already on
+origin at dispatch time. A `workflow-dispatch.fail` file in a replay's state
+directory makes `gh workflow run` fail.
+
+`-k ReleaseChainReplay` plays the whole chain for 2.0.0: two of the three
+producer events tag and start nothing; the last one, here HPO's, pushes the tag
+and starts `publish.yml`; the same event again keeps the one tag, and its second
+start finds the candidate. `publish.yml`'s own tag, main-proof and candidate
+steps decide whether the image job runs. The image build itself is not replayed:
+a checked fixture candidate stands in for it. The finalizer then leaves the
+release a draft until its measured facts are on main, and publishes it after.
+
+Tagged-publication reconcile cases use a frozen clock and the production
+`PUBLISH_START_GRACE_MINUTES` constant: before/at/after grace, candidate/image
+presence, deduplicated incidents, lightweight tags and store/registry errors.
+The default suite includes the workflow pin mutations for widened tokens,
+changed order/conditions, error suppression, payload tags and extra dispatches.
 
 No token is minted, no registry is written and no real HTTP is allowed. This
 replay does not claim a real image passed E2E: `publish.yml` separately runs

@@ -35,9 +35,8 @@ when admission fails. No marker means no ledger traffic or new refusal.
 The managed host must independently confirm scratch inodes before COMMIT,
 via its creation helper or main(confirm_backing=...). This is cooperative
 accounting, not host containment.
-An E-row null equity/open_profit is refused with event=sink_refused,
-exit_code=3, code=report_result_invalid and
-args={field: equity_curve.<field>, reason: nonfinite}.
+Null E and T doubles remain absent. The converter retains every row;
+a calculation with an absent operand or a non-finite result is absent.
 
 stdout.json is read at most 2,097,153 bytes (2 MiB plus one overflow probe),
 then decoded with duplicate-key and non-JSON-number refusal. Unknown/invalid
@@ -45,8 +44,9 @@ keys, an over-cap capture, bad JSON, and contradictions are DROPPED, with one
 compact stderr JSON line per drop. Garbage metadata is NOT a run failure:
 verified sink + garbage summary exits 0, billing=normal. Missing presentation
 is omitted; missing output labels are null, never fabricated identifiers.
-Trade numbers/counts, rows, constants and receipt values never come from it.
-Metrics' non-count statistics, diagnostics, bar counts, report_window and
+Rows, constants and receipts come from the sink. A missing P&L cannot
+establish a sign, so its classification comes from the engine when available.
+Metrics not derivable from T, diagnostics, bar counts, report_window and
 provenance are schema-checked presentation metadata, not receipt evidence.
 
 RAM is O(MAX_LINE_BYTES + STDOUT_JSON_MAX_BYTES), independent of sink length,
@@ -84,6 +84,7 @@ import fcntl
 import io
 import json
 import math
+import operator
 import os
 from pathlib import Path
 import re
@@ -168,14 +169,26 @@ class _PreadInput(io.RawIOBase):
         return len(data)
 
 
+def _derive(operation, *operands):
+    """An absent input stays absent through every subsequent fold."""
+    if None in operands:
+        return None
+    value = operation(*operands)
+    return value if math.isfinite(value) else None
+
+
 class _TradeCounts:
-    """Only trade-derived counts; non-count metrics remain presentation."""
+    """Original T records count every row; non-count metrics are presentation."""
     def __init__(self):
         self.n = self.wins = self.losses = self.even = 0
         self.streak_w = self.streak_l = self.max_w = self.max_l = 0
 
-    def fold(self, pnl):
+    def fold(self, values):
+        pnl = values[7]
         self.n += 1
+        if pnl is None or self.wins is None:
+            self.wins = self.losses = self.even = self.max_w = self.max_l = None
+            return
         if pnl > 0:
             self.wins += 1
             self.streak_w += 1
@@ -190,10 +203,45 @@ class _TradeCounts:
             self.even += 1
             self.streak_w = self.streak_l = 0
 
-    def document(self):
-        return dict(num_trades=self.n, num_wins=self.wins, num_losses=self.losses,
-                    num_even=self.even, max_consecutive_wins=self.max_w,
-                    max_consecutive_losses=self.max_l)
+    def document(self, published=None):
+        counts = dict(num_trades=self.n, num_wins=self.wins, num_losses=self.losses,
+                      num_even=self.even, max_consecutive_wins=self.max_w,
+                      max_consecutive_losses=self.max_l)
+        if published and self.wins is None:
+            for key, value in counts.items():
+                if value is None:
+                    counts[key] = published.get(key)
+        return counts
+
+
+class _ClosedTradeCounts(_TradeCounts):
+    """Count closes and charge only the paid entry fee for an open lot."""
+    def __init__(self):
+        super().__init__()
+        self.gains = self.gross_loss = self.commission = self.open_fees = 0.0
+
+    def fold(self, values):
+        pnl, commission, open_at_end, entry_fee = values[7], values[11], values[14], values[20]
+        if open_at_end:
+            if commission and entry_fee is None:
+                raise _Failure(3, "open trade is missing its paid entry commission")
+            self.open_fees = _derive(operator.add, self.open_fees, entry_fee)
+            return
+        super().fold(values)
+        self.commission = _derive(operator.add, self.commission, commission)
+        if pnl is None:
+            self.gains = self.gross_loss = None
+        elif pnl > 0:
+            self.gains = _derive(operator.add, self.gains, pnl)
+        elif pnl < 0:
+            self.gross_loss = _derive(operator.sub, self.gross_loss, pnl)
+
+    def document(self, published=None):
+        net = _derive(operator.sub, _derive(operator.sub, self.gains, self.gross_loss), self.open_fees)
+        return dict(super().document(published), net_profit=net,
+                    gross_loss=_derive(operator.add, self.gross_loss, self.open_fees),
+                    commission_paid=_derive(operator.add, self.commission, self.open_fees),
+                    avg_trade=_derive(operator.truediv, net, self.n) if self.n else None)
 
 
 class _Sink:
@@ -208,7 +256,7 @@ class _Sink:
         self.sha256 = ""
         self.verified = False
         self.constants = ()
-        self.groups = {key: _TradeCounts() for key in ("all", "longs", "shorts")}
+        self.groups = None
         self.cum = self.peak = self.max_dd = self.best = self.worst = 0.0
 
     def _unchanged(self):
@@ -223,6 +271,10 @@ class _Sink:
             with _FinalizerReader(stream=stream) as reader:
                 if self.run_id is not None and reader.header["run_id"] != self.run_id:
                     raise _Failure(3, "header run_id differs from --run-id")
+                if self.groups is None:
+                    fields = next(r["fields"] for r in reader.header["records"] if r["type"] == "T")
+                    counts = _ClosedTradeCounts if "entry_commission" in fields else _TradeCounts
+                    self.groups = {key: counts() for key in ("all", "longs", "shorts")}
                 last_time = None
                 next_trade, next_output, constants = 1, 0, 0
                 for row in reader:
@@ -264,32 +316,32 @@ class _Sink:
     def verify(self):
         for row in self.records():
             if row.tag == "T":
-                # Today's report rejects nullable T doubles; do not invent a
-                # PnL/count classification for a null or unrepresentable sum.
-                if any(value is None for value in row.values[4:12]):
-                    raise _Failure(3, "sink cannot supply a finite canonical trade row")
                 pnl = row.values[7]
                 group = self.groups["all"]
-                self.best = max(self.best, pnl) if group.n else pnl
-                self.worst = min(self.worst, pnl) if group.n else pnl
-                self.groups["longs" if row.values[1] == "long" else "shorts"].fold(pnl)
-                group.fold(pnl)
-                # Same sequential double folds and signed-zero tie rules as
-                # run_json._sink_summary and native report net_profit.
-                self.cum += pnl
-                self.peak = max(self.peak, self.cum)
-                self.max_dd = min(self.max_dd, self.cum - self.peak)
-                if not all(math.isfinite(v) for v in (self.cum, self.max_dd)):
-                    raise _Failure(3, "sink cannot supply a finite canonical summary")
+                # An open mark is not a closed trade; the 1.16.0 form folds every row.
+                if not (row.values[14] and isinstance(group, _ClosedTradeCounts)):
+                    self.best = _derive(max, self.best, pnl) if group.n else pnl
+                    self.worst = _derive(min, self.worst, pnl) if group.n else pnl
+                side = self.groups["longs" if row.values[1] == "long" else "shorts"]
+                for block in (group, side):
+                    block.fold(row.values)
+                # Drawdown follows the cumulative path in run_json._sink_summary.
+                self.cum = _derive(operator.add, self.cum, pnl)
+                self.peak = _derive(max, self.peak, self.cum)
+                self.max_dd = _derive(min, self.max_dd, _derive(operator.sub, self.cum, self.peak))
             elif row.tag == "K":
                 self.constants = row.values
         self.verified = True
 
-    def summary(self):
+    def summary(self, published=None):
         group = self.groups["all"]
-        return dict(total_trades=self.counts["T"], wins=group.wins, losses=group.losses,
-                    win_rate_pct=round(group.wins / group.n * 100.0 if group.n else 0.0, 4),
-                    net_pnl=self.cum, avg_trade=self.cum / group.n if group.n else 0.0,
+        # The original counts-only fold uses the sequential sum of all T rows.
+        net = group.document().get("net_profit", self.cum)
+        counts = group.document(published)
+        wins = counts["num_wins"]
+        return dict(total_trades=group.n, wins=wins, losses=counts["num_losses"],
+                    win_rate_pct=_derive(lambda w: round(w / group.n * 100.0, 4), wins) if group.n else 0.0,
+                    net_pnl=net, avg_trade=_derive(operator.truediv, net, group.n) if group.n else 0.0,
                     best_trade=self.best, worst_trade=self.worst, max_drawdown=self.max_dd)
 
     def slots(self):
@@ -398,6 +450,7 @@ _RUNTIME = {
     "symbol_feeds": {"canonicalization": _text, "symbols": _Map({
         "facts": {**{key: _text for key in ("canonical", "type", "timezone", "session", "currency")},
                   "mintick": _number}, "feeds": _Map(_FEED_RECORD)})},
+    "own_feeds": _Map(_FEED_RECORD),
     "report_window": _WINDOW,
 }
 _PROVENANCE = {
@@ -449,10 +502,11 @@ _MANIFEST = {
 }
 _TRADE = {key: kind for key, kind in (
     ("n", _count), ("side", _text), ("entry_time", _integer), ("exit_time", _integer),
-    ("entry_price", _number), ("exit_price", _number), ("qty", _number), ("pnl", _number),
-    ("pnl_pct", _number), ("max_runup", _number), ("max_drawdown", _number),
-    ("commission", _number), ("entry_bar_index", _integer), ("exit_bar_index", _integer),
-    ("open_at_end", _boolean), ("entry_incarnation", _count))}
+    ("entry_price", _N), ("exit_price", _N), ("qty", _N), ("pnl", _N),
+    ("pnl_pct", _N), ("max_runup", _N), ("max_drawdown", _N),
+    ("commission", _N), ("entry_bar_index", _integer), ("exit_bar_index", _integer),
+    ("open_at_end", _boolean), ("entry_incarnation", _count),
+    ("entry_commission", _N))}
 _EQUITY = {"time_ms": _integer, "equity": _N, "open_profit": _N}
 _EVENT = {"sequence": _count, "output": _S, "bar_index": _integer,
           "bar_open_ms": _I, "bar_close_ms": _I, "ordinal_in_bar": _integer,
@@ -484,7 +538,7 @@ _SCHEMA = {
     "applied_inputs": _Map(_text), "applied_overrides": _Map(_text),
     "applied_runtime": _RUNTIME, "elapsed_seconds": _number,
     "summary": {**{key: _count for key in ("total_trades", "wins", "losses", "bars_processed")},
-                **{key: _number for key in ("win_rate_pct", "net_pnl", "avg_trade",
+                **{key: _N for key in ("win_rate_pct", "net_pnl", "avg_trade",
                                            "best_trade", "worst_trade", "max_drawdown")}},
     "diagnostics": _DIAGNOSTICS, "trades": _Array(_TRADE),
     "metrics": {**{key: {name: _count if name in _METRIC_COUNTS else _N
@@ -724,6 +778,8 @@ def _provenance_equal(left, right):
 
 
 def _authoritative(source, key, value, path, diagnostics):
+    if key in source and source[key] is None and type(value) is float:
+        return None
     if key in source and not _same(value, source[key]):
         diagnostics.drop(path + "." + key, "contradicts_verified_sink")
     return value
@@ -783,7 +839,11 @@ def _output_metadata(source, sink, diagnostics):
 
 
 def _trade(row):
-    return dict(zip(row.fields[:16], row.values[:16]))
+    trade = dict(zip(row.fields[:16], row.values[:16]))
+    # ABI 9 appends the entry fee after the sink-only close details.
+    if row.fields[-1] == "entry_commission":
+        trade["entry_commission"] = row.values[-1]
+    return trade
 
 
 def _event(record, outputs):
@@ -876,18 +936,21 @@ def _document(source, sink, diagnostics):
         if key in source:
             result[key] = source[key]
     small_summary = source.get("summary", {})
+    metrics = source.get("metrics", {})
+    counts = dict(num_wins=small_summary.get("wins"), num_losses=small_summary.get("losses"))
+    counts.update(metrics.get("all", {}))
     result["summary"] = {key: _authoritative(small_summary, key, value, "$.summary", diagnostics)
-                         for key, value in sink.summary().items()}
+                         for key, value in sink.summary(counts).items()}
     if "bars_processed" in small_summary:
         result["summary"]["bars_processed"] = small_summary["bars_processed"]
     if "diagnostics" in source:
         result["diagnostics"] = source["diagnostics"]
     result["trades"] = _authoritative(source, "trades", sink.rows(
         "T", _trade, ColumnStore.TRADES), "$", diagnostics)
-    metrics = source.get("metrics", {})
     result["metrics"] = {}
     for name, group in sink.groups.items():
-        presented, counts = metrics.get(name, {}), group.document()
+        presented = metrics.get(name, {})
+        counts = group.document(presented)
         result["metrics"][name] = {key: (
             _authoritative(presented, key, counts[key], "$.metrics." + name, diagnostics)
             if key in counts else presented[key]) for key in _TRADE_METRIC_KEYS

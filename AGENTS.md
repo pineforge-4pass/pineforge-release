@@ -6,7 +6,7 @@ This file is the harness-neutral twin of CLAUDE.md (same rules, same body). Keep
 - The release hub: it composes the `pineforge-engine` static library and the `pineforge-codegen` transpiler (plus `pineforge-hpo` for the HPO image) into one image, `ghcr.io/pineforge-4pass/pineforge-release`: a PineScript v6 `.pine` file in, a deterministic backtest report out (README.md).
 - Engine, codegen and hpo are the producers: their release events reach `handle-upstream.yml`, which sets `VERSION` and pushes the tag. No upstream version is pinned in source.
 - From 1.0.0 engine `vX.Y.Z` and codegen `X.Y.Z` are one pair, and the release version is the pair version.
-- A user with write access dispatches `publish.yml` on `main` with that tag; `release-finalize.yml` then publishes the manifest and image tags and notifies the consumers (docs/release-chain.md).
+- `handle-upstream.yml` then starts `publish.yml` on `main` with that tag; a user with write access does it only after a failed start, for an older release or for a replay; `release-finalize.yml` then publishes the manifest and image tags and notifies the consumers (docs/release-chain.md).
 - It also holds the public facts store (`facts/facts.json`) and the Python rules, validators and tests for all of it.
 
 ## Build / run
@@ -29,6 +29,7 @@ docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:
 - `scripts/` — the logic the workflows run: `release_pair.py` (version order, pairing), `release_pipeline.py` (candidate, finalize, dispatch, reconcile), `release_receipts.py`, `release_sources.py`, `release_smoke.py`, `facts_*.py`, `sync-harness.sh`.
 - `tests/` — `unittest` modules `test_*.py` and `fixtures/`, except `test_fingerprint_canonical.py`, a standalone script (`python3 tests/test_fingerprint_canonical.py`); `facts_other_markets.py` is a fixture helper, not a test.
 - `tools/release-dry-run/` — offline replay of the release graph (`dry_run.py`, `wfrun.py`, shims); its README.md has the options.
+- `viewer/` — `report.html`, one file that shows a `report.json` in a browser and asks nothing of the internet; `check_in_browser.py` tries it in real browsers (needs Playwright; not in CI).
 - `.github/workflows/` — PR gates (`python-test.yml`, `facts-validate.yml`), release automation (`handle-upstream`, `publish`, `release-*`), `facts-*` automation; `.github/dependabot.yml` bumps actions weekly.
 
 ## Testing
@@ -38,7 +39,7 @@ A check's name is the job `name:` when set, else the job key. **REQUIRED** check
 - `python-test.yml` `authz` — **REQUIRED**; lets only our own events and same-repo PRs from write-access authors or allowlisted bots run; refuses forks and `pull_request_target`.
 - `changes` — detects a documentation-only PR; skipped on a draft PR.
 - `fingerprint-canonical` — `python3 tests/test_fingerprint_canonical.py` (needs `node`): fingerprint canonicalization of `docker/run_json.py`.
-- `release-rules` — `python3 -m unittest discover -s tests -p 'test_release_*.py' -v`, after fetching two published HPO wheels (sha256-checked): release rules, workflows, receipts, Dockerfile, sources.
+- `release-rules` — `python3 -m unittest discover -s tests -p 'test_release_*.py' -v`, after fetching two published HPO wheels (sha256-checked): release rules, workflows, receipts, Dockerfile, sources; then `python3 -m unittest discover -s tools/release-dry-run -p 'test_wfrun.py' -v` (the replay runner's own regressions).
 - `description-renderer` — `python3 -m unittest discover -s tests -p 'test_repo_descriptions.py' -v`.
 - `release-ready-replay` — `python3 tools/release-dry-run/dry_run.py --ready`: candidate, finalizer and receipt graph replayed on fixtures, no network.
 - `release/ready` (job key `release-ready`) — **REQUIRED**; always runs; needs `authz` and `changes` green and the four suites above all `success` (all `skipped` only for a documentation-only PR). A draft PR leaves it red until ready for review.
@@ -63,7 +64,6 @@ A check's name is the job `name:` when set, else the job key. **REQUIRED** check
 ### b. Local-only checks (not run by CI)
 - `PINEFORGE_SINK_TEST_IMAGE=<image> python3 -m unittest discover -s tests -p 'test_release_sink_image.py' -v` — sink converter in an already built image (needs docker; `PINEFORGE_SINK_TEST_PLATFORM` picks `linux/amd64` or `linux/arm64`). CI runs only its fixture-integrity class; the image class skips. Run it when you change `docker/pineforge_sink_to_json.py`, `docker/pf_sink.py` or `tests/fixtures/sink-vectors/`.
 - `PINEFORGE_POLICY_TEST_IMAGE=<image> python3 -m unittest discover -s tests -p 'test_release_guard_policy.py' -v` — layer 2 (image file, label and pin agree). CI skips it: "a skipped layer 2 is NOT a pass of the PR". Run it when you change `docker/GUARD-POLICY-SETS.pin`, the Dockerfile's guard-policy step or its label.
-- `python3 -m unittest discover -s tools/release-dry-run -p 'test_wfrun.py' -v` — regressions of the replay runner (requirements: `tools/release-dry-run/README.md`, "Run"); no workflow runs it. Run it when you change `tools/release-dry-run/`.
 - `python3 tools/release-dry-run/wfrun.py --help` — runs one job of any workflow file locally against shims (dummy secrets, nothing sent to a real service; `uses:` publish steps only logged): use it to try a workflow change instead of dispatching the workflow.
 - `python3 tools/release-dry-run/dry_run.py --historical --checkout <pre-binding-checkout> --metadata-action <prepared>` — replay of old workflow snapshots, audit only; never part of a normal change.
 
@@ -88,7 +88,7 @@ What a Pine script computes is a parity probe, not a CI test; probes live in the
 
 ## Conventions and safety rules (from this repo's own files)
 - Release order (README.md): producer release → `handle-upstream.yml` (lockstep `VERSION` + tag push with the GitHub App) → dispatch of `publish.yml` on `main` with the tag → `release-finalize.yml` → consumers → `release-receipts.yml`. `handle-upstream.yml` writes `VERSION` and the `chore(release): vX.Y.Z — …` commit, then pushes the tag.
-- Tags before publish: "After the tag exists on main and `handle-upstream` is green, a user with write access runs publication or replay: `gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag=<vX.Y.Z or vX.Y.Z-rc.N>`." "Pushing a tag alone does not start publication."
+- Tags before publish: "The handler starts publication itself. For a failed start, an older release or a replay, a user with write access runs: `gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag=<vX.Y.Z or vX.Y.Z-rc.N>`." "Pushing a tag alone does not start publication."
 - Never publish from a branch: "Publication admits runs at `refs/heads/main` only." "A missing, malformed, non-commit or side-branch tag fails before tagged checkout or publication."
 - Append-only: recovery "never force-pushes or rewrites the tag"; "A release's source assets are never deleted while its image remains on ghcr."; `scripts/release_rollback.py` restores recorded aliases and deletes nothing.
 - Secrets: "Credentials are a single org GitHub App (`PINEFORGE_APP_ID` / `PINEFORGE_APP_PRIVATE_KEY`); no personal access tokens." "Private targets are configured in the protected `release-automation` environment, not published in the workflow or this diagram". "Private targets never enter matrix outputs, log messages or public receipts."
