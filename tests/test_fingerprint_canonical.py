@@ -73,6 +73,8 @@ def _load_helpers():
 
 def _load_runtime():
     """Import the full harness without invoking its CLI main()."""
+    # It loads its own modules from its directory, as in the image.
+    sys.path.insert(0, str(RUN_JSON.parent))
     spec = importlib.util.spec_from_file_location(
         "pf_release_run_json", RUN_JSON)
     if spec is None or spec.loader is None:

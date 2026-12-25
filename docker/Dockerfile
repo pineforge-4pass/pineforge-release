@@ -169,7 +169,7 @@ COPY --from=engine  /opt/pineforge/licenses  /opt/pineforge/licenses
 COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run
 COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so /opt/pineforge/lib/libpineforge_window_plan.so
 COPY --from=codegen /opt/codegen             /opt/pineforge/pycodegen
-# The harness is the engine's runtime files for the pinned engine tag, all sixteen and nothing
+# The harness is the engine's runtime files for the pinned engine tag, all seventeen and nothing
 # else: scripts/sync-harness.sh writes them into docker/ and records their sha256 in
 # HARNESS-SHA256SUMS, which the build checks below. entrypoint.sh calls
 # bind_compiled_inventory.py; Python helpers import modules from this directory.
@@ -180,6 +180,7 @@ COPY docker/pf_bars.py                  /opt/pineforge/bin/pf_bars.py
 COPY docker/pf_sink.py                  /opt/pineforge/bin/pf_sink.py
 COPY docker/pineforge_report_deadlines.py /opt/pineforge/bin/pineforge_report_deadlines.py
 COPY docker/pineforge_report_supervise.py /opt/pineforge/bin/pineforge_report_supervise.py
+COPY docker/pineforge_result_file.py    /opt/pineforge/bin/pineforge_result_file.py
 COPY docker/pineforge_sink_finalize.py  /opt/pineforge/bin/pineforge_sink_finalize.py
 COPY docker/pineforge_sink_to_json.py   /opt/pineforge/bin/pineforge_sink_to_json.py
 COPY docker/quota_columns.py           /opt/pineforge/bin/quota_columns.py
@@ -195,18 +196,18 @@ RUN chmod +x /opt/pineforge/bin/entrypoint.sh /opt/pineforge/bin/run_json.py
 # Every harness file in the image must be byte for byte the engine's file at the ref that
 # scripts/sync-harness.sh synced from: the script recorded the sha256 of each fetched file in
 # HARNESS-SHA256SUMS and the build recomputes them here, on the installed files. The sums file
-# must name exactly the sixteen files above, in sorted order. Only pineforge-run may sit beside them;
+# must name exactly the seventeen files above, in sorted order. Only pineforge-run may sit beside them;
 # a missing, extra, changed or empty entry fails the build.
 RUN set -eu; \
     cd /opt/pineforge/bin; \
-    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
+    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
     listed="$(sed 's/^[0-9a-f]\{64\}  //' HARNESS-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
     present="$(LC_ALL=C ls -A | grep -vx -e HARNESS-SHA256SUMS -e pineforge-run | tr '\n' ' ' | sed 's/ $//')"; \
     if [ "$listed" != "$want" ] || [ "$present" != "$want" ]; then \
       echo "ERROR: HARNESS-SHA256SUMS lists [${listed}] and bin/ holds [${present}]; both must be exactly [${want}]" >&2; exit 1; \
     fi; \
     sha256sum -c --strict HARNESS-SHA256SUMS; \
-    echo "harness: the sixteen files match HARNESS-SHA256SUMS"
+    echo "harness: the seventeen files match HARNESS-SHA256SUMS"
 
 # The harness (run_json.py) mirrors the engine's C structs; it must be the copy
 # from the pinned engine tag. Fail the build if its ABI differs from the header
@@ -462,7 +463,7 @@ COPY --from=hpo-wheel /opt/hpo              /opt/pineforge/hpo
 COPY --from=hpo-wheel /opt/hpo-licenses     /opt/pineforge/licenses
 COPY --from=hpo-native /tmp/hpo-build/bin/pineforge-hpo-native /opt/pineforge/pineforge-hpo-native
 COPY --from=hpo-native /opt/hpo-native-licenses /opt/pineforge/licenses/pineforge-hpo/THIRD_PARTY_LICENSES
-# Hub-owned additions live outside the engine's sixteen-file bin/ directory.
+# Hub-owned additions live outside the engine's seventeen-file bin/ directory.
 COPY docker/entrypoint-dispatch.sh /opt/pineforge/entrypoint-dispatch.sh
 COPY docker/LICENSE-SHA256SUMS /opt/pineforge/licenses/LICENSE-SHA256SUMS
 RUN chmod +x /opt/pineforge/entrypoint-dispatch.sh /opt/pineforge/pineforge-hpo-native
