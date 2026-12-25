@@ -19,6 +19,7 @@ FILES=(
   pf_sink.py
   pineforge_report_deadlines.py
   pineforge_report_supervise.py
+  pineforge_result_file.py
   pineforge_sink_finalize.py
   pineforge_sink_to_json.py
   quota_columns.py
