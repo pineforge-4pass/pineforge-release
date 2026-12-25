@@ -24,28 +24,28 @@ SOURCE_SCHEMA = "pineforge/engine-parity-source/v1"
 DESCRIPTOR_SCHEMA = "pineforge/parity-descriptor/v1"
 DESCRIPTOR_NAME = "PARITY-MANIFEST.json"
 SUMS_NAME = "PARITY-SHA256SUMS"
-APPROVED_FILES = (
-    ("scripts/derive_corpus_feeds.py", "derive_corpus_feeds.py"),
-    ("scripts/parity_paths.py", "parity_paths.py"),
-    ("scripts/pf_release_run.py", "pf_release_run.py"),
-    ("scripts/run_parity_jailed.py", "run_parity_jailed.py"),
-    ("scripts/run_strategy.py", "run_strategy.py"),
-    ("scripts/verify_corpus.py", "verify_corpus.py"),
-)
+# Which files belong to the bundle is said in one place, SOURCE_MANIFEST of the tagged engine source, whose own
+# tests pin it. The descriptor carries their names and hashes, and the release binds the descriptor's bytes. So
+# nothing here or in the image holds a second list, which would stop the first release with another file.
 
 
 class SourceManifestError(Invalid):
     """The fetched source declaration has invalid schema or canonical bytes."""
 
 
-class SourceAllowlistError(Invalid):
-    """The fetched source declaration is outside the reviewed payload list."""
+class SourceListError(Invalid):
+    """The fetched source declaration names no file, or one that can't be installed."""
 
 
 def _safe_flat_name(name):
     return (isinstance(name, str)
             and re.fullmatch(r"[A-Za-z0-9][A-Za-z0-9_.-]*", name) is not None
             and ".." not in name)
+
+
+def payload_name(name):
+    """A name that a file of the bundle can have in the image, beside the two files written here."""
+    return _safe_flat_name(name) and name not in (DESCRIPTOR_NAME, SUMS_NAME)
 
 
 def _safe_source_path(path):
@@ -109,22 +109,20 @@ def read_source_manifest(client, commit):
         raise SourceManifestError("parity manifest is not canonical") from error
     if (not isinstance(manifest, dict) or set(manifest) != {"schema", "files"}
             or manifest["schema"] != SOURCE_SCHEMA or not isinstance(manifest["files"], list)):
-        raise SourceManifestError("parity manifest payload differs from approved allowlist")
+        raise SourceManifestError("parity manifest has an unknown form")
 
-    rows = []
     destinations = set()
     for row in manifest["files"]:
         if not isinstance(row, dict) or set(row) != {"source", "destination"}:
-            raise SourceAllowlistError("parity manifest payload differs from approved allowlist")
+            raise SourceListError("parity manifest has an unknown form")
         source, destination = row["source"], row["destination"]
-        if not _safe_source_path(source) or not _safe_flat_name(destination):
-            raise SourceAllowlistError("parity path is unsafe")
+        if not _safe_source_path(source) or not payload_name(destination):
+            raise SourceListError("parity path is unsafe")
         if destination in destinations:
-            raise SourceAllowlistError("parity manifest has duplicate destination")
+            raise SourceListError("parity manifest has duplicate destination")
         destinations.add(destination)
-        rows.append((source, destination))
-    if tuple(rows) != APPROVED_FILES:
-        raise SourceAllowlistError("parity manifest payload differs from approved allowlist")
+    if not destinations:
+        raise SourceListError("empty parity source inventory")
     return manifest, raw
 
 

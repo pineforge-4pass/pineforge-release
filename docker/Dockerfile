@@ -221,8 +221,9 @@ RUN set -eu; \
     fi; \
     echo "harness ABI ${have} matches engine ${ENGINE_VERSION}"
 
-# The parity carrier is separate from the engine harness. SUMS checks exactly
-# the descriptor and six reviewed payloads; it is excluded from its own list.
+# The parity carrier is separate from the engine harness. Its files are those of
+# the engine's own list: the descriptor names them, and the build argument binds
+# the descriptor's bytes. SUMS checks exactly the descriptor and these files.
 # Runtime inventory reads these files; no image entrypoint executes them.
 # This root RUN creates root-owned files without the stage's private metadata.
 RUN --mount=type=bind,source=.,target=/tmp/pineforge-context,ro \
@@ -250,16 +251,10 @@ RUN set -eu; \
       if [ -L /opt/pineforge/parity ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
       if [ ! -d /opt/pineforge/parity ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
       cd /opt/pineforge/parity; \
-      want="PARITY-MANIFEST.json derive_corpus_feeds.py parity_paths.py pf_release_run.py run_parity_jailed.py run_strategy.py verify_corpus.py"; \
       for path in ./* ./.[!.]* ./..?*; do \
-        [ -e "$path" ] || [ -L "$path" ] || continue; \
         if [ -L "$path" ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
-        case "${path#./}" in \
-          PARITY-MANIFEST.json|PARITY-SHA256SUMS|derive_corpus_feeds.py|parity_paths.py|pf_release_run.py|run_parity_jailed.py|run_strategy.py|verify_corpus.py) ;; \
-          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
-        esac; \
       done; \
-      for name in $want PARITY-SHA256SUMS; do \
+      for name in PARITY-MANIFEST.json PARITY-SHA256SUMS; do \
         if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
         if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
       done; \
@@ -267,10 +262,24 @@ RUN set -eu; \
       if [ "${actual%% *}" != "${descriptor_sha256}" ]; then \
         echo "parity descriptor hash differs from binding" >&2; exit 1; \
       fi; \
+      want="PARITY-MANIFEST.json $(python3 -I -S -c 'import json; print(*sorted(json.load(open("PARITY-MANIFEST.json"))["payload_sha256"]))')"; \
+      for path in ./* ./.[!.]* ./..?*; do \
+        [ -e "$path" ] || continue; \
+        name="${path#./}"; \
+        case "$name" in *[!A-Za-z0-9_.-]*) name=/ ;; esac; \
+        case " $want PARITY-SHA256SUMS " in \
+          *" $name "*) ;; \
+          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
+        esac; \
+      done; \
+      for name in $want; do \
+        if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
+        if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
+      done; \
       listed="$(sed 's/^[0-9a-f]\{64\}  //' PARITY-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
-      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne 7 ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
+      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne "$(printf '%s\n' $want | wc -l)" ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
       if ! sha256sum -c --strict PARITY-SHA256SUMS; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
-      echo "parity: seven files match PARITY-SHA256SUMS"; \
+      echo "parity: every file of the engine's list matches PARITY-SHA256SUMS"; \
     fi
 
 ENV PINEFORGE_PREFIX=/opt/pineforge \

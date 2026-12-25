@@ -105,8 +105,8 @@ def parity_capable(release):
 
 def validate_parity(engine, inventories=_INVENTORIES_UNSET):
     """Bind the exact wire identity to its source commit and canonical bytes."""
-    from parity_bundle import (APPROVED_FILES, DESCRIPTOR_NAME, DESCRIPTOR_SCHEMA,
-                               SUMS_NAME, sums_bytes)
+    from parity_bundle import (DESCRIPTOR_NAME, DESCRIPTOR_SCHEMA, SUMS_NAME,
+                               payload_name, sums_bytes)
     identity = engine.get("parity") if type(engine) is dict else None
     require(type(identity) is dict, "parity capability missing for release")
     keys(engine, ("version", "tag", "commit", "parity"))
@@ -119,8 +119,9 @@ def validate_parity(engine, inventories=_INVENTORIES_UNSET):
     for field in ("source_manifest_sha256", "descriptor_sha256", "sums_sha256"):
         match(SHA, identity[field])
     payload_hashes = identity["payload_sha256"]
-    require(type(payload_hashes) is dict
-            and set(payload_hashes) == {destination for _, destination in APPROVED_FILES},
+    # Which names these are is the engine's own list; the build compares them with the tagged source.
+    require(type(payload_hashes) is dict and bool(payload_hashes)
+            and all(payload_name(name) for name in payload_hashes),
             "parity inventory differs from candidate")
     for value in payload_hashes.values():
         match(SHA, value)
