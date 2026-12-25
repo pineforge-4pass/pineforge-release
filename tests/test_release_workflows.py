@@ -388,7 +388,11 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
         if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
           echo '::error::expected an existing vX.Y.Z or vX.Y.Z-rc.N tag'; exit 1
         fi
-        git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main'
+        for _attempt in 1 2 3; do
+          git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main' && break
+          [ "$_attempt" != 3 ] || exit 1
+          sleep 5
+        done
         if ! TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
           echo "::error::release tag ${TAG} does not exist or does not peel to a commit"; exit 1
         fi
@@ -3230,8 +3234,41 @@ class HarnessSyncTest(unittest.TestCase):
         self.assertIn('ref="${PF_ENGINE_REF:-refs/tags/v${ENGINE_VERSION}}"', self.dockerfile)
         self.assertNotIn("PF_ENGINE_REF", (WORKFLOWS / "publish.yml").read_text(encoding="utf-8"))
 
+    @staticmethod
+    def _fetches(text: str) -> list[tuple[str, bool]]:
+        """Each command line that runs curl or `git fetch`, and whether it is tried again: by curl itself, or
+        because it stands in a loop that counts its tries. A loop over files is no second try."""
+        found, loops = [], []
+        for line in text.replace("\\\n", " ").splitlines():
+            code = line.strip()
+            if code.startswith("#"):
+                continue
+            loops += [bool(re.match(r"\w+ in (?:1 2 3\b|\$\(seq 1 )", head))
+                      for head in re.findall(r"\b(?:for|while|until) (.*?);\s*do\b", code)]
+            if re.search(r"\bcurl -|\bgit\b[^;|&]* fetch -", code):
+                found.append((code, "--retry " in code or any(loops)))
+            for _ in re.findall(r"(?:^|;\s*)done\b", code):
+                loops.pop()
+        return found
+
+    def test_every_fetch_of_the_release_chain_is_tried_again(self):
+        """One 503 of GitHub's raw files stopped release 2.0.1 before its commit."""
+        paths = [WORKFLOWS / name for name in ("handle-upstream.yml", "publish.yml", "image-cache-arm64.yml")]
+        fetches = [(path.name, *row) for path in (*paths, REPO / "scripts/sync-harness.sh", REPO / "docker/Dockerfile")
+                   for row in self._fetches(path.read_text(encoding="utf-8"))]
+        self.assertGreaterEqual(len(fetches), 13)
+        self.assertEqual([(name, code) for name, code, again in fetches if not again], [])
+        for text, again in (("curl -fsSL a\n", False), ("curl -fsSL \\\n  --retry 4 a\n", True),
+                            ("git fetch --tags\n", False), ("A=b git -c d=e fetch --depth=1 f\n", False),
+                            ('for f in "${FILES[@]}"; do\n  curl -fsSL a\ndone\n', False),
+                            ("for i in $(seq 1 20); do\n  curl -fsSL a && break\ndone\n", True),
+                            ("RUN for a in 1 2 3; do \\\n  if git fetch --tags; then break; fi; \\\n  done; \\\n  true\n", True),
+                            ("for _attempt in 1 2 3 4 5; do curl -fsSL a && break; sleep 5; done\ncurl -fsSL b\n", None)):
+            with self.subTest(text=text):
+                self.assertEqual([row[1] for row in self._fetches(text)], [True, False] if again is None else [again])
+
     def test_the_script_fetches_every_file_and_records_the_sums_of_what_it_fetched(self):
-        fetch = 'curl -fsSL "${BASE}/${f}" -o "docker/${f}"'
+        fetch = 'curl -fsSL --max-time 30 --retry 4 --retry-delay 5 --retry-all-errors "${BASE}/${f}" -o "docker/${f}"'
         write = '( cd docker && "${sha256[@]}" -- "${FILES[@]}" ) > "docker/${SUMS}"'
         self.assertIn('for f in "${FILES[@]}"; do\n  ' + fetch + "\n", self.script)
         self.assertIn(write, self.script)
