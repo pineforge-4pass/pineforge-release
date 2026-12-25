@@ -138,6 +138,14 @@ network. Installed codegen/HPO bytes and HPO catalogs must match checked package
 bytes. HPO wheel and native sdist digests are supplied to the Docker builds.
 The sdist's CMake/native and Python files must agree with the HPO source tag.
 
+`publish.yml` compiles the arm64 half under emulation on an x86-64 machine, which
+takes many times longer. `image-cache-arm64.yml` builds the same target of the same
+tag with the same arguments on GitHub's arm64 machine, into the build cache that
+`publish.yml` reads. It logs in nowhere, pushes no image and writes no release.
+Start it by hand on `main` with the tag, ahead of `publish.yml`: a publication that
+already builds its arm64 half has read the cache before. The layers behind the step
+that reads the whole build folder run again in every publication.
+
 The checked candidate is attached to a draft GitHub release. Candidate lookup
 uses the paginated releases list matched by `tag_name`, with a token that has
 Contents write/push access to see drafts. GitHub's `releases/tags/{tag}` endpoint

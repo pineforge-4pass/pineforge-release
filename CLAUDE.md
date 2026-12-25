@@ -59,6 +59,7 @@ A check's name is the job `name:` when set, else the job key. **REQUIRED** check
 | dispatch, cron `11 * * * *` | `release-reconcile.yml`: `producers` | replays missed stable producer events |
 | push to `main` on `facts/facts.json`, dispatch (`dry_run`), cron `7 3 * * *` | `facts-fanout.yml`: `web`, `license` | validates facts, signals consumers (dry run unless enabled) |
 | push to `main` on `facts/**`, `scripts/repo_descriptions.py`, `scripts/facts_*.py`, `tests/test_repo_descriptions.py`, `tests/test_facts_*.py`, `.github/workflows/facts-descriptions.yml`; dispatch (`dry_run`); cron `17 3 * * *` | `facts-descriptions.yml`: `descriptions` | reconciles public repository descriptions (dry run unless enabled) |
+| dispatch on `main`, input `tag` | `image-cache-arm64.yml`: `fill` | builds the arm64 half of the image on an arm64 machine into the cache that `publish.yml` reads; pushes nothing |
 | dispatch only | `release-rollback.yml` `restore`; `release-redeliver.yml` `redeliver` | restore aliases of a rejected release; repair one consumer's delivery |
 
 ### b. Local-only checks (not run by CI)

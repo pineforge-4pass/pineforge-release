@@ -1,0 +1,153 @@
+name: image-cache-arm64
+
+# Build the arm64 half of the release image on a real arm64 machine, into the
+# build cache that publish.yml reads. publish.yml makes both halves on one
+# x86-64 machine, so its arm64 half compiles under emulation, many times slower.
+# This job builds the same target of the same tag with the same arguments and
+# writes the cache scope of publish.yml's step "Inspect hpo arm64". It logs in
+# nowhere, pushes no image, writes no release and moves no name. publish.yml
+# still makes the image itself and runs every one of its checks on it.
+# Start it by hand on main, ahead of publish.yml: a publication that already
+# builds its arm64 half has read the cache before and does not see the new one.
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: The existing v* tag whose arm64 half goes into the cache
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+concurrency:
+  group: image-cache-arm64-${{ inputs.tag }}
+  cancel-in-progress: false
+
+jobs:
+  fill:
+    # Only a cache written on main can be read by publish.yml's runs on main.
+    if: github.ref == 'refs/heads/main'
+    # GitHub's standard arm64 machine for public repositories.
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - name: Validate release tag
+        shell: bash
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
+            echo '::error::expected an existing vX.Y.Z or vX.Y.Z-rc.N tag'; exit 1
+          fi
+
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: refs/tags/${{ inputs.tag }}
+          persist-credentials: false
+
+      # From 1.16.0 on engine, codegen and hpo carry the release's own version.
+      - name: Pairing rule
+        id: pair
+        env:
+          TAG: ${{ inputs.tag }}
+        run: |
+          set -euo pipefail
+          version="$(tr -d '[:space:]' < VERSION)"
+          [ "$TAG" = "v${version}" ] || { echo "::error::tag ${TAG} != VERSION ${version}"; exit 1; }
+          python3 scripts/release_pair.py check --release="$version" --engine="$version" \
+            --codegen="$version" --hpo="$version" | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "version=$version"
+            echo "commit=$(git rev-parse HEAD)"
+            echo "guard_policy_sets=$(cat docker/GUARD-POLICY-SETS.pin)"
+          } >> "$GITHUB_OUTPUT"
+
+      # The next three steps give the build the arguments that publish.yml gives it.
+      - name: Sync parity from the immutable engine tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ inputs.tag }}
+          E: ${{ steps.pair.outputs.version }}
+        run: |
+          python3 - <<'PYPARITY'
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from parity_bundle import sync_parity_bundle
+          from release_artifacts import Client
+          from release_contract import parity_capable
+          if parity_capable(os.environ['TAG'].removeprefix('v')):
+              sync_parity_bundle(Client(), 'v' + os.environ['E'], Path('docker/parity'))
+          PYPARITY
+
+      - name: Bind producer source and package bytes
+        id: binding
+        env:
+          GH_TOKEN: ${{ github.token }}
+          V: ${{ steps.pair.outputs.version }}
+          HUB_COMMIT: ${{ steps.pair.outputs.commit }}
+        run: |
+          set -euo pipefail
+          python3 scripts/release_pipeline.py bindings --release-version="$V" \
+            --engine="$V" --codegen="$V" --hpo="$V" --hub-commit="$HUB_COMMIT" \
+            --output "$RUNNER_TEMP/release-bindings.json"
+          python3 - <<'PYBIND' >> "$GITHUB_OUTPUT"
+          import os, sys
+          from pathlib import Path
+          sys.path.insert(0, 'scripts')
+          from release_contract import decode, parity_capable, require, validate_parity
+          from scripts.release_sources import hpo_artifact_args
+          obj = decode(Path(os.environ['RUNNER_TEMP'], 'release-bindings.json').read_bytes())
+          require(obj['release_version'] == os.environ['V'], 'producer binding release version differs')
+          if parity_capable(obj['release_version']):
+              validate_parity(obj['versions']['engine'], obj['inventories'])
+              print('parity_descriptor_sha256=' + obj['versions']['engine']['parity']['descriptor_sha256'])
+              print('parity_carrier=PARITY_CARRIER=1')
+          else:
+              print('parity_descriptor_sha256=')
+              print('parity_carrier=PARITY_CARRIER=0')
+          for output, argument in hpo_artifact_args(obj['versions']['hpo']).items():
+              print(output + '=' + argument)
+          PYBIND
+
+      - name: Read hpo toolchain arguments
+        id: toolchain
+        run: |
+          set -euo pipefail
+          args="$(python3 scripts/release_sources.py toolchain-args docker/hpo-toolchain.args)"
+          {
+            echo 'args<<HPO_TOOLCHAIN_ARGS'
+            printf '%s\n' "$args"
+            echo 'HPO_TOOLCHAIN_ARGS'
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: docker/setup-buildx-action@f87e5991a6d7451dcb8d9637bfbc97413f497069 # v4.4.1
+
+      # One build of the whole target: a second build into the same scope would
+      # replace the first one's list of layers. Keep target, platform and
+      # arguments the same as in "Inspect hpo arm64" of publish.yml.
+      - name: Build the arm64 half into the cache
+        uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          file: docker/Dockerfile
+          target: ${{ steps.pair.outputs.target }}
+          platforms: linux/arm64
+          outputs: type=cacheonly
+          build-args: |
+            ENGINE_VERSION=${{ steps.pair.outputs.version }}
+            CODEGEN_VERSION=${{ steps.pair.outputs.version }}
+            GUARD_POLICY_SETS_SHA256=${{ steps.pair.outputs.guard_policy_sets }}
+            PARITY_DESCRIPTOR_SHA256=${{ steps.binding.outputs.parity_descriptor_sha256 }}
+            ${{ steps.binding.outputs.parity_carrier }}
+            ${{ steps.pair.outputs.hpo_version_arg }}
+            ${{ steps.binding.outputs.hpo_wheel_arg }}
+            ${{ steps.binding.outputs.hpo_sdist_arg }}
+            ${{ steps.toolchain.outputs.args }}
+            RELEASE_VERSION=${{ inputs.tag }}
+            SOURCE_RELEASE_TAG=
+            RELEASE_GIT_SHA=${{ steps.pair.outputs.commit }}
+          cache-from: type=gha,scope=hpo-arm64
+          cache-to: type=gha,scope=hpo-arm64,mode=max
