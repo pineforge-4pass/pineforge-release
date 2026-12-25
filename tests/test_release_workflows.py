@@ -3017,6 +3017,8 @@ class HarnessSyncTest(unittest.TestCase):
                "run_json.py", "run_phase_transport.py", "run_quota.py",
                "selected_window_plan.py", "selected_window_report.py")
     SUMS = "HARNESS-SHA256SUMS"
+    # The transpiler's package is the one import that lives elsewhere in the image, in pycodegen/.
+    ELSEWHERE = frozenset({"pineforge_codegen"})
 
     @classmethod
     def setUpClass(cls):
@@ -3036,6 +3038,57 @@ class HarnessSyncTest(unittest.TestCase):
         for name in self.HARNESS:
             with self.subTest(file=name):
                 self.assertTrue((REPO / "docker" / name).is_file())
+
+    @classmethod
+    def _beside(cls, name: str, text: str) -> set[str]:
+        """The files that a harness file takes from its own directory. For Python: each module it imports
+        that is neither Python's own nor in ELSEWHERE, and each name it puts beside __file__. For the
+        shell script: each file it runs under the image's bin/."""
+        if name.endswith(".sh"):
+            return set(re.findall(r"/bin/([\w.-]+\.\w+)\"", text))
+        if not name.endswith(".py"):
+            return set()
+        modules, files = set(), set()
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                modules.add((node.module or "").split(".")[0])
+            elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("with_name", "join", "joinpath") \
+                    and "__file__" in ast.unparse(node):
+                files.update(arg.value for arg in node.args if isinstance(arg, ast.Constant))
+            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant):
+                left = ast.unparse(node.left)
+                if "__file__" in left and left.count(".parent") == 1:
+                    files.add(node.right.value)
+        return files | {module + ".py" for module in modules - set(sys.stdlib_module_names) - cls.ELSEWHERE}
+
+    def test_every_file_that_a_harness_file_takes_from_its_own_directory_is_on_the_list(self):
+        """The image of 2.0.0 has pineforge_report_supervise.py without the run_failure_codes.json that it
+        opens beside itself. Every check of the list was green, because the list was complete in itself."""
+        needs = {name: self._beside(name, (REPO / "docker" / name).read_text(encoding="utf-8")) for name in self.listed}
+        for name, beside in needs.items():
+            with self.subTest(file=name):
+                self.assertEqual(sorted(beside - set(self.listed)), [])
+        # One need of each kind is really seen: an import, a name beside __file__ and a file run by the shell.
+        self.assertIn("pf_sink.py", needs["run_json.py"])
+        self.assertIn("run_failure_codes.json", needs["pineforge_report_supervise.py"])
+        self.assertIn("bind_compiled_inventory.py", needs["entrypoint.sh"])
+
+    def test_each_way_to_name_a_file_beside_a_program_is_seen(self):
+        for line in ("import ghost", "import json, ghost as g", "from ghost import a", "def f():\n    import ghost",
+                     'Path(__file__).with_name("ghost.py")', '(Path(__file__).resolve().parent / "ghost.py").open()',
+                     'Path(__file__).parent.joinpath("ghost.py")',
+                     'os.path.join(os.path.dirname(os.path.abspath(__file__)), "ghost.py")'):
+            with self.subTest(line=line):
+                self.assertEqual(self._beside("a.py", line + "\n"), {"ghost.py"})
+        for line in ("import json", "import os.path", "from pineforge_codegen.a import b", 'Path("ghost.py")',
+                     'Path(__file__).resolve().parent.parent / "lib" / "ghost.so"'):
+            with self.subTest(line=line):
+                self.assertEqual(self._beside("a.py", line + "\n"), set())
+        shell = '#!/usr/bin/env bash\npython3 "${PREFIX}/bin/ghost.py" \\\n  "${PREFIX}/bin/pineforge-run"\n'
+        self.assertEqual(self._beside("a.sh", shell), {"ghost.py"})
+        self.assertEqual(self._beside("a.json", '{"import": "ghost.py"}'), set())
 
     @classmethod
     def _sums_problems(cls, sums: Path, docker: Path) -> list[str]:
