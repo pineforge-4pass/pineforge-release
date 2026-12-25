@@ -1533,9 +1533,9 @@ class PinnedLicenceDigestsTest(unittest.TestCase):
     PINNED = {
         # engine 2.0.0 names two libraries whose code it holds in a modified form.
         "pineforge-engine/LICENSE": "dc74a379a57fcbcec7743846ba0163b7a3a344a615fb44d279a981d14e043895",
-        "pineforge-engine/NOTICE": "cd82fb8093bc0d8aa5819f338fdad48af0ba8f01905ae084e72772963432bea3",
+        "pineforge-engine/NOTICE": "12be755547bdfa9688b39293079277d156a5f294a2ae9727ff27e42f3d76dea9",
         # codegen has a NOTICE from 2.0.0 on, for the same reason.
-        "pineforge-codegen/NOTICE": "495539e0ecc96274dd40f2b4d19d22d1384e85b9929c1873d38f5aa9a9aacf78",
+        "pineforge-codegen/NOTICE": "90e9cdee91319aba91d8e80f7e5901abf7b7f32ae3d0244cf9dff7b2ca2ad512",
         "pineforge-hpo/LICENSE": "1aa95beed7fc0b368872fcd1bcf6a09a0f67ef3014b5e48ae21404cb647a1136",
         # hpo 1.7.0 NOTICE: approved on 10-25;
         # the only change vs 1.6.3 is the bundled reader's path

@@ -59,6 +59,8 @@ ENGINE_CHECK = 'sha256sum -c "${base}.tar.gz.sha256"'
 ACQUISITION_REASON = "ASSET_FETCH_FAILED"
 HELPER_COPY = "COPY scripts/fetch_release_asset.py /tmp/fetch_release_asset.py"
 SECRET_MOUNT = "--mount=type=secret,id=github_token "
+# The image keeps the licence texts of the engine's archive beside those of the other programs.
+INSTALLED = {name: f"licenses/pineforge-engine/{name}" for name in ("LICENSE", "NOTICE")}
 
 
 @dataclass(frozen=True)
@@ -79,6 +81,8 @@ def _payload(version: str, arch: str, seed: bytes) -> _Payload:
     members = {
         "lib/libpineforge.a": b"fixture static library\0" + seed,
         "include/pineforge.h": b"/* loopback fixture */\n" + seed.hex().encode() + b"\n",
+        "LICENSE": b"fixture licence\n" + seed.hex().encode() + b"\n",
+        "NOTICE": b"fixture notice\n" + seed.hex().encode() + b"\n",
     }
     output = io.BytesIO()
     with tarfile.open(fileobj=output, mode="w:gz") as archive:
@@ -457,7 +461,7 @@ class ReleaseAssetFetchTest(unittest.TestCase):
         self.assertIn("tar", observed.commands, "actual extraction was not executed")
         self.assertLess(observed.commands.index("sha256sum"), observed.commands.index("tar"))
         for relative, supplied in payload.members.items():
-            self.assertEqual((root / "installed" / relative).read_bytes(), supplied)
+            self.assertEqual((root / "installed" / INSTALLED.get(relative, relative)).read_bytes(), supplied)
         self._assert_known_routes(observed)
 
     def test_healthy_fixture_downloads_verifies_and_consumes_supplied_bytes(self):
