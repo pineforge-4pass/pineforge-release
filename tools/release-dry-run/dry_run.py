@@ -78,10 +78,13 @@ def git(*args, cwd=None, env=None, stdin=None):
 
 
 @functools.lru_cache(maxsize=None)
-def producer_fixture(version):
-    """The verifier tests' artifacts of one version, built once: a second build has other archive bytes."""
+def producer_fixture(versions):
+    """The verifier tests' artifacts of one version, built once: a second build has other archive bytes.
+
+    With a second version, hpo's own later one: "2.0.0 2.0.1".
+    """
     from test_parity_bundle import TaggedEngineFixture
-    return TaggedEngineFixture(version)
+    return TaggedEngineFixture(*versions.split())
 
 
 def publication_fixture_request(self, url, *, method="GET", data=None, **kwargs):
@@ -144,7 +147,8 @@ class PublicationReplay:
     """
 
     def __init__(self, checkout, root, *, version="1.6.0", landed=None, mode="bump", retag=False,
-                 latest=None, payload_tag="v99.0.0", tag_present=True, reject_push=False):
+                 latest=None, payload_tag="v99.0.0", tag_present=True, reject_push=False, pair=None):
+        # pair: the released engine and codegen version when hpo's `version` goes further alone.
         self.checkout, self.root = Path(checkout), Path(root)
         self.version, self.landed = version, landed
         self.state, self.work, self.origin = self.root / "state", self.root / "work", self.root / "origin.git"
@@ -183,12 +187,12 @@ class PublicationReplay:
         for name in manifest.group(1).split():
             shutil.copyfile(self.checkout / "docker" / name, self.work / "docker" / name)
             shutil.copyfile(self.checkout / "docker" / name, self.state / name)
-            http[f"{ENGINE_RAW}/v{version}/docker/{name}"] = {"status": 200, "file": name}
+            http[f"{ENGINE_RAW}/v{pair or version}/docker/{name}"] = {"status": 200, "file": name}
         (self.state / "http.json").write_text(json.dumps(http))
         rows = [] if latest is None else [{"id": 1, "tag_name": "v" + latest, "draft": False,
                                           "assets": [{"id": 1, "name": "release-manifest.json", "state": "uploaded"}]}]
         (self.state / HUB_RELEASES).write_text(json.dumps(rows))
-        (self.state / "producer-version").write_text(version)
+        (self.state / "producer-version").write_text(f"{pair} {version}" if pair else version)
         (self.state / "actions.jsonl").touch()
         line = rp.parse(version).line
         current = landed or (version if retag or mode == "republish" else "0.1.25" if line == "legacy" else "1.5.9")
