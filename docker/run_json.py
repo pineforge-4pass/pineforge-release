@@ -21,8 +21,8 @@ Schema:
         "win_rate_pct": float,
         "net_pnl":      float,       # closed PnL less open entry fees
         "avg_trade":    float,       # net_pnl / closed count, or 0
-        "best_trade":   float,
-        "worst_trade":  float,
+        "best_trade":   float,       # null when no trade has closed
+        "worst_trade":  float,       # null when no trade has closed
         "max_drawdown": float,
         "bars_processed": int
       },
@@ -34,7 +34,7 @@ Schema:
           "exit_time":    int,       # unix ms
           "entry_price":  float,
           "exit_price":   float,
-          "qty":          float,
+          "qty":          float,     # below zero for a lot that units below zero opened
           "pnl":          float,
           "pnl_pct":      float,
           "max_runup":    float,
@@ -77,13 +77,14 @@ Schema:
 
 applied_runtime (and so provenance.runtime) also holds "syminfo" for a lot grid
 ({"qty_step": float}, with "mincontract" when supplied), a flat series_origin_ms
-(see series_origin_echo), or the runner's ordered syminfo_metadata object.
-The latter is recorded as [name, value] pairs in setter order, including explicit
+(see series_origin_echo), every other text and number of the chart's record except
+mintick, pointvalue, timezone and session, or the runner's ordered syminfo_metadata
+object. The latter is recorded as [name, value] pairs in setter order, including explicit
 zeros; nonfinite doubles use their text spelling. An origin enables both warmup
 contexts; later raw settings win. Without these declarations the key is absent.
 
-applied_runtime also holds "symbol_feeds" when --symbol-feeds installed other
-symbols' bars for request.security (see load_symbol_feeds):
+applied_runtime also holds "list_limits" (see _list_limits) and, when --symbol-feeds
+installed other symbols' bars for request.security, "symbol_feeds" (see load_symbol_feeds):
     {"canonicalization": "pf-symbol-feed-barc-close-le-v1",
      "symbols": {"<symbol string>": {
          "facts": {"canonical": str, "type": str, ..., "mintick": float, "pointvalue": float},
@@ -144,9 +145,9 @@ nonfinite report values are absent, represented by JSON null.
 Selected-window mode (selected-window wire v1.3, full/v1 report, no digest). Opt in
 with --report-policy selected-window/v1, --window-start-ms T, --window-end-ms E,
 --preroll-bars N, --fed-start-ms F and an explicit --input-tf and --script-tf (the
-primary chart token); --request-feed-inventory names the inventory bound to --so.
-The request is admitted first, from the inventory and the build's candidate support
-constants, before any feed, library or strategy is touched. The native planner then
+primary chart token). --request-feed-inventory is accepted and not read: a range works
+with every request. The request is admitted first, before any feed, library or strategy
+is touched. The native planner then
 plans the window; the engine runs the retained rows (pre-roll plus window) and
 supplies the selected trades, curve and metrics. The report gains report_window (R),
 report_shape, diagnostics.phase_timing, fingerprint.version 2 and
@@ -169,10 +170,10 @@ An older library missing either admission API is a typed incompatibility.
 The default profile is unjailed.
 See docs/pages/scratch-tables.md for the policy tier and remaining jail work.
 
---report-mode FULL is identical to omitting the option and uses the legacy route.
-SUMMARY_ONLY and STREAMED request the opt-in report envelope. This ctypes host
-has no envelope provider bridge and refuses those modes as report_mode_unsupported
-before reading feeds, loading a library or creating a handle.
+--report-sink-format 2 makes the sink one small binary result file: the strategy
+library writes the rows, this host adds the report exactly as it prints it, and a
+last block closes the file. Nobody here reads the rows again. "report_sink" in the
+report names the file's schema, its rows by table and the check sum of the rows.
 """
 from __future__ import annotations
 
@@ -189,6 +190,7 @@ import math
 import mmap
 import os
 import re
+import select
 import signal
 import stat
 import struct
@@ -212,12 +214,9 @@ except ImportError:  # pragma: no cover
     _ilmd = None
 
 # Canonical strategy() defaults: the member defaults of
-# source::PineStrategyConfig (include/pineforge/source/pine_adapter.hpp),
-# which a generated constructor fills and hands to configure_pine_strategy.
-# The constructor declares only what the script (or, for Pine v6, TradingView's
-# default) sets -- a script that omits process_orders_on_close or
-# close_entries_rule leaves them to the struct -- so this seed supplies the
-# rest. KEEP IN SYNC with PineStrategyConfig.
+# source::PineStrategyConfig (include/pineforge/source/pine_adapter.hpp).
+# A record starts with them; what the library tells takes their place.
+# KEEP IN SYNC with PineStrategyConfig.
 STRATEGY_SEED = {
     "initial_capital": 1000000.0,
     "process_orders_on_close": False,
@@ -229,43 +228,6 @@ STRATEGY_SEED = {
     "slippage": 0,
     "close_entries_rule": "FIFO",
 }
-
-_QTY_TYPE = {"FIXED": "fixed", "PERCENT_OF_EQUITY": "percent_of_equity", "CASH": "cash"}
-_COMM_TYPE = {"PERCENT": "percent", "CASH_PER_ORDER": "cash_per_order",
-              "CASH_PER_CONTRACT": "cash_per_contract"}
-
-# PineStrategyConfig member -> provenance key: the generated constructor's
-# `cfg.<member> = <value>;` lines (pineforge-codegen since R4-C).
-_CFG_FIELD_KEY = {
-    "initial_capital": "initial_capital",
-    "process_orders_on_close": "process_orders_on_close",
-    "default_qty_type": "default_qty_type",
-    "default_qty_value": "default_qty_value",
-    "pyramiding": "pyramiding",
-    "commission_type": "commission_type",
-    "commission_value": "commission_value",
-    "slippage": "slippage",
-    "close_entries_rule_any": "close_entries_rule",
-}
-_QTY_TYPE_INDEX = {0: "fixed", 1: "percent_of_equity", 2: "cash"}
-_COMM_TYPE_INDEX = {0: "percent", 1: "cash_per_order", 2: "cash_per_contract"}
-_CFG_DECL_RE = re.compile(r"\bPineStrategyConfig\s+(\w+)\s*(?:\{\s*\}|\(\s*\))?\s*;")
-
-# Pre-R4-C generated.cpp ctor member write -> provenance key.
-_STRAT_FIELD_KEY = {
-    "initial_capital_": "initial_capital",
-    "process" + "_orders_on_close_": "process_orders_on_close",
-    "default_qty_type_": "default_qty_type",
-    "default_qty_value_": "default_qty_value",
-    "pyramiding_": "pyramiding",
-    "commission_type_": "commission_type",
-    "commission_value_": "commission_value",
-    "slippage_": "slippage",
-    "close_entries_rule_any_": "close_entries_rule",
-}
-
-_INPUT_RE = re.compile(
-    r'get_input_(\w+)\(\s*"((?:[^"\\]|\\.)*)"\s*,\s*((?:[^();]|\([^()]*\))*?)\s*\)')
 
 # Canonical primary-feed identity. Hash the numeric BarC values in source-row
 # order, before any validation-only start/end slicing. The domain prefix makes
@@ -285,29 +247,6 @@ def _update_source_feed_hash(h, row) -> None:
     h.update(_SOURCE_FEED_RECORD.pack(*row))
 
 
-def _ctor_body(cpp_text: str) -> str:
-    """Return the GeneratedStrategy constructor body, or '' if not found.
-
-    Scoping to the ctor is load-bearing: set_strategy_override() also contains
-    `initial_capital_ = std::stod(value);` lines that must NOT be parsed as
-    defaults. The member-init list (`_ta_ema_1(5)`) has no `=` so it cannot
-    false-match the field regex."""
-    m = re.search(r"GeneratedStrategy\s*\([^)]*\)\s*(?::[^{]*)?\{", cpp_text)
-    if not m:
-        return ""
-    i = m.end() - 1  # index of the opening '{'
-    depth = 0
-    for j in range(i, len(cpp_text)):
-        c = cpp_text[j]
-        if c == "{":
-            depth += 1
-        elif c == "}":
-            depth -= 1
-            if depth == 0:
-                return cpp_text[i + 1:j]
-    return ""
-
-
 def _coerce_scalar(rhs: str):
     rhs = rhs.strip()
     if rhs in ("true", "false"):
@@ -319,96 +258,6 @@ def _coerce_scalar(rhs: str):
         return f if (f == f and f not in (float("inf"), float("-inf"))) else rhs
     except ValueError:
         return rhs
-
-
-def _unwrap_std_string(expr: str) -> str:
-    """Codegen wraps string input defaults as std::string("..."); unwrap to the
-    inner literal so the recorded default is the value, not the C++ expression."""
-    m = re.fullmatch(r'std::string\((.*)\)', expr.strip(), re.DOTALL)
-    return m.group(1).strip() if m else expr
-
-
-def _strategy_value(key: str, rhs: str):
-    """One declared strategy() value as the provenance spells it. The generated
-    constructor stores PineStrategyConfig's enum members as int
-    (`static_cast<int>(QtyType::FIXED)`); a pre-R4-C one assigned the enum."""
-    rhs = rhs.strip()
-    cast = re.fullmatch(r"static_cast<\s*\w+\s*>\((.*)\)", rhs, re.DOTALL)
-    if cast:
-        rhs = cast.group(1).strip()
-    if key in ("default_qty_type", "commission_type"):
-        names, index = ((_QTY_TYPE, _QTY_TYPE_INDEX) if key == "default_qty_type"
-                        else (_COMM_TYPE, _COMM_TYPE_INDEX))
-        value = _coerce_scalar(rhs)
-        if isinstance(value, int) and not isinstance(value, bool):
-            return index.get(value, rhs)
-        return names.get(rhs.split("::")[-1], rhs)
-    if key == "close_entries_rule":
-        return "ANY" if _coerce_scalar(rhs) is True else "FIFO"
-    return _coerce_scalar(rhs)
-
-
-def parse_strategy_params(cpp_text: str) -> dict:
-    """Parse strategy() header defaults from the constructor body only: the
-    PineStrategyConfig the generated constructor fills (`cfg.<member> = ...;`),
-    or a pre-R4-C constructor's member writes (`<member>_ = ...;`)."""
-    out: dict = {}
-    body = _ctor_body(cpp_text)
-    decl = _CFG_DECL_RE.search(body)
-    if decl:
-        field = re.compile(r"\b" + re.escape(decl.group(1)) + r"\.(\w+)\s*=\s*([^;]+);")
-        for fld, rhs in field.findall(body):
-            key = _CFG_FIELD_KEY.get(fld)
-            if key:
-                out[key] = _strategy_value(key, rhs)
-    for fld, rhs in re.findall(r"(\w+_)\s*=\s*([^;]+);", body):
-        key = _STRAT_FIELD_KEY.get(fld)
-        if key:
-            out[key] = _strategy_value(key, rhs)
-    return out
-
-
-def effective_strategy(cpp_text: str, overrides: dict | None) -> dict:
-    """Canonical seed -> ctor-parsed defaults -> user overrides (string wins)."""
-    s = dict(STRATEGY_SEED)
-    s.update(parse_strategy_params(cpp_text))
-    for k, v in (overrides or {}).items():
-        s[k] = v
-    return s
-
-
-def parse_inputs(cpp_text: str) -> dict:
-    """Parse every get_input_*("title", default) call; dedup by title (first wins)."""
-    out: dict = {}
-    for typ, title, dflt in _INPUT_RE.findall(cpp_text):
-        if title in out:
-            continue
-        d = _unwrap_std_string(dflt.strip())
-        if d.startswith('"') and d.endswith('"') and len(d) >= 2:
-            val = d[1:-1]
-        elif typ == "source":
-            val = d
-        else:
-            val = _coerce_scalar(d)
-        out[title] = {"type": typ, "default": val}
-    return out
-
-
-def effective_inputs(cpp_text: str, inputs_applied: dict | None) -> dict:
-    """All declared inputs with {type, default, value}; value = override or default.
-    Applied inputs with no matching declaration are appended best-effort."""
-    applied = inputs_applied or {}
-    out: dict = {}
-    for title, meta in parse_inputs(cpp_text).items():
-        out[title] = {
-            "type": meta["type"],
-            "default": meta["default"],
-            "value": applied.get(title, meta["default"]),
-        }
-    for title, v in applied.items():
-        if title not in out:
-            out[title] = {"type": "unknown", "default": None, "value": v}
-    return out
 
 
 def _sha256_file(path) -> str | None:
@@ -427,6 +276,8 @@ def _codegen_version() -> str:
         return "unknown"
     try:
         return _ilmd.version("pineforge-codegen")
+    except MemoryError:
+        raise
     except Exception:
         return "unknown"
 
@@ -437,15 +288,6 @@ def build_provenance(engine: dict, cpp_path, transpiled: bool,
     if not isinstance(source_feed_sha256, str) or not re.fullmatch(
             r"[0-9a-f]{64}", source_feed_sha256):
         raise ValueError("source_feed_sha256 must be a lowercase SHA-256 hex digest")
-    cpp_text = ""
-    cpp_sha = None
-    if cpp_path:
-        cpp_sha = _sha256_file(cpp_path)
-        try:
-            with open(cpp_path, "r", encoding="utf-8", errors="replace") as f:
-                cpp_text = f.read()
-        except OSError:
-            cpp_text = ""
     return {
         "engine": engine,
         "feed": {
@@ -454,17 +296,30 @@ def build_provenance(engine: dict, cpp_path, transpiled: bool,
         },
         "codegen": {
             "version": _codegen_version(),
-            "generated_cpp_sha256": cpp_sha,
+            "generated_cpp_sha256": _sha256_file(cpp_path) if cpp_path else None,
             "transpiled_from_pine": bool(transpiled),
         },
-        "strategy": effective_strategy(cpp_text, overrides_applied),
-        "inputs": effective_inputs(cpp_text, inputs_applied),
+        # The caller lays the settings that the library tells over these.
+        "strategy": {**STRATEGY_SEED, **(overrides_applied or {})},
+        "inputs": {title: {"type": "unknown", "default": None, "value": value}
+                   for title, value in (inputs_applied or {}).items()},
         "applied": {
             "inputs": dict(inputs_applied or {}),
             "overrides": dict(overrides_applied or {}),
         },
         "runtime": runtime or {},
     }
+
+
+def untold_settings(provenance: dict, names) -> dict:
+    """The record of a library without the settings interface: it tells none of
+    its settings. What the run gave it stays under "applied", as it was given."""
+    untold = {"status": "unresolved", "reason": "foreign_unverified_source", "raw_default": None}
+    for row in provenance["inputs"].values():
+        row.update(value=None, resolution=dict(untold))
+    provenance["strategy"].update(dict.fromkeys(names))
+    provenance["strategy_resolution"] = {name: dict(untold) for name in names}
+    return provenance
 
 
 # Product accepted-type domain for exact Python integers: JavaScript
@@ -701,7 +556,11 @@ _BAR_CANONICAL_LINE = re.compile(
     rb"([0-9]{13}),(" + _BAR_FLOAT + rb"),(" + _BAR_FLOAT
     + rb"),(" + _BAR_FLOAT + rb"),(" + _BAR_FLOAT + rb"),("
     + _BAR_FLOAT + rb")\n")
-_BAR_BULK_SLAB_ROWS = 4096
+# The rows converted at once are the most a reader holds beside the array,
+# about 0.2 MiB of Python objects.
+_BAR_BULK_SLAB_ROWS = 256
+_BAR_ROW = struct.Struct("5dq")  # one BarC, in this host's byte order
+_CSV_PIECE = 64 * 1024
 
 
 _RELEASE_OVERRIDE_TYPES = {
@@ -749,863 +608,13 @@ def _release_scalar(value, declared_type):
     raise ValueError("unsupported declared scalar type")
 
 
-def _release_legacy_number(text, declared_type):
-    """Use the same C conversions underlying std::stoi/stoll/stod."""
-    library = ctypes.CDLL(None, use_errno=True)
-    integer = declared_type in ("int", "int64")
-    function = library.strtoll if integer else library.strtod
-    function.argtypes = [ctypes.c_char_p, ctypes.POINTER(ctypes.c_void_p)]
-    function.restype = ctypes.c_longlong if integer else ctypes.c_double
-    if integer:
-        function.argtypes.append(ctypes.c_int)
-    buffer = ctypes.create_string_buffer(text.encode("utf-8"))
-    end = ctypes.c_void_p()
-    ctypes.set_errno(0)
-    arguments = [buffer, ctypes.byref(end)]
-    if integer:
-        arguments.append(10)
-    result = function(*arguments)
-    if end.value == ctypes.addressof(buffer) or ctypes.get_errno():
-        raise ValueError("legacy numeric conversion failed")
-    if declared_type == "int" and not -(2 ** 31) <= result < 2 ** 31:
-        raise ValueError("legacy integer conversion out of range")
-    return result
-
-
-# Exact character predicates from the pinned producer's Lexer._read_ident /
-# identifier start and NamingHelper._cpp_string_escape inverse. The real-image
-# class matrix binds both producer source blobs and exercises every class.
-def _release_codegen_identifier(value):
-    return bool(value) and (value[0].isalpha() or value[0] == "_") and all(
-        char.isalnum() or char == "_" for char in value)
-
-
-_RELEASE_EMITTED_ESCAPES = {"\\": "\\", '"': '"', "n": "\n", "r": "\r", "t": "\t"}
-
-
-def _release_cpp_input_name(spelling):
-    """Decode an emitted narrow C++ literal, then apply its C-string boundary."""
-    simple = {key: ord(value) for key, value in _RELEASE_EMITTED_ESCAPES.items()}
-    # Preserve the existing pre-transpiled C++ literal extensions as well.
-    simple.update({"a": 7, "b": 8, "f": 12, "v": 11, "'": 39, "?": 63})
-    pieces = re.findall(r'\\(?:[0-7]{1,3}|x[0-9a-fA-F]+|u[0-9a-fA-F]{4}'
-                        r'|U[0-9a-fA-F]{8}|[\s\S]|$)|[^\\]+', spelling)
-    raw = bytearray()
-    for piece in pieces:
-        if not piece.startswith("\\"):
-            raw.extend(piece.encode("utf-8"))
-            continue
-        escape = piece[1:]
-        if escape in simple:
-            raw.append(simple[escape])
-        elif re.fullmatch(r'[0-7]{1,3}|x[0-9a-fA-F]+', escape):
-            # Out-of-byte-range escapes are implementation-defined; refuse
-            # them instead of inventing a native name.
-            raw.append(int(escape[1:], 16) if escape.startswith("x") else int(escape, 8))
-        elif re.fullmatch(r'u[0-9a-fA-F]{4}|U[0-9a-fA-F]{8}', escape):
-            raw.extend(chr(int(escape[1:], 16)).encode("utf-8"))
-        else:
-            raise ValueError("unsupported C++ input-name escape")
-    return bytes(raw).split(b"\0", 1)[0].decode("utf-8")
-
-
-class _ReleaseUnreadable(ValueError):
-    """A literal, comment or conditional the lexical scan cannot delimit."""
-
-
-class _ReleaseTokens(list):
-    """Scanned tokens; .groups maps a conditional instance to its branches."""
-
-    groups = None
-
-
-# Positive allowlist of the legacy declaration reader. A value is certified
-# only when every token it relies on is in one of these forms; any other
-# occurrence refuses (resolution reason), never "no bad shape detected".
-_RELEASE_GETTERS = {
-    "get_input_int": "int", "get_input_int64": "int64", "get_input_double": "double",
-    "get_input_bool": "bool", "get_input_string": "string", "get_input_source": "source",
-}
-# Native receipt `type` a getter is compared against; never coerced to it.
-_RELEASE_RECEIPT_TYPES = {
-    "int": ("int", "enum"), "int64": ("int",), "double": ("float",),
-    "bool": ("bool",), "string": ("string",), "source": ("source",),
-}
 # PineScheduler::source_series: the finite native source selector vocabulary.
 _RELEASE_SOURCE_SELECTORS = ("open", "high", "low", "close", "volume",
                              "hl2", "hlc3", "ohlc4", "hlcc4")
-_RELEASE_DECIMAL = re.compile(
-    r'[+-]?(?:(?:0|[1-9][0-9]*)(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?')
-_RELEASE_INTEGER = re.compile(r'[+-]?(?:0|[1-9][0-9]*)')
-# Tokens a recognized getter call follows: the producer's expression contexts.
-# (`>`, `>>` and `}` are left out: they can end the type of a declaration.)
-_RELEASE_CALL_CONTEXT = frozenset({
-    "=", "(", ",", "?", ":", "return", "{", "[", "!", "+", "-", "*", "/", "%",
-    "<", "<=", ">=", "==", "!=", "&&", "||", ";", "&", "|", "^", "~",
-    "<<", "+=", "-=", "*=", "/=", "%=", "&=", "|=", "^="})
-# Keywords whose parenthesis opens an expression, never a declarator.
-_RELEASE_EXPRESSION_KEYWORDS = frozenset({
-    "if", "while", "switch", "for", "return", "sizeof", "alignof", "decltype",
-    "static_assert", "case", "noexcept"})
-# The only conditional branch a recognized getter or symbol use may sit in:
-# the producer's checked-settings metadata. Anything else is unrecognized.
-_RELEASE_SETTINGS_BRANCH = ("ifdef", "PF_SETTINGS_API_VERSION")
-# The producer's guard around another symbol's request
-# (emit_top.py _emit_foreign_security_registration): every branch is code, and
-# a getter in it is certified only when all branches agree or a native receipt
-# row picks exactly one.
-_RELEASE_SECURITY_GUARD = ("ifdef", "PINEFORGE_HAS_SYMBOL_SECURITY_EVAL_V1")
-# C-style casts the producer emits (helpers.py, tables.py, drawing.py); one may
-# stand right before a getter call. Any other cast refuses.
-_RELEASE_PRODUCER_CASTS = frozenset({"int", "double", "int64_t"})
-_RELEASE_BUILTIN_TYPES = frozenset({
-    "int", "double", "float", "bool", "char", "short", "long", "unsigned", "signed",
-    "int64_t", "int32_t", "int16_t", "int8_t", "uint64_t", "uint32_t", "uint16_t",
-    "uint8_t", "size_t", "auto", "wchar_t", "char8_t", "char16_t", "char32_t"})
-# Every #define line the pinned producer emits, verbatim (emit_top.py
-# _emit_includes; run_stops.py). A macro name alone does not authenticate a
-# replacement list: any other #define, any #undef, refuses.
-_RELEASE_PRODUCER_DEFINES = frozenset(r'''#define _PF_NO_DATA_STOP(function, call, line, english) ::pineforge::pine_no_data_stop(function, call, line, english)
-#define _PF_OTHER_SYMBOL_STOP(function, symbol, call, line, english) ::pineforge::pine_other_symbol_stop(function, symbol, call, line, english)
-#define _PF_ARRAY_STOP(reason, method, english) ::pineforge::pine_array_stop(reason, method, std::string(english).c_str())
-#define _PF_COLLECTION_STOP(reason, object, english) ::pineforge::pine_collection_stop(object, reason, english)
-#define _PF_NA_STOP(object, english) ::pineforge::pine_na_stop(object, english)
-#define _PF_LIMIT_STOP(limit, max, english) ::pineforge::pine_limit_stop(limit, max, english)
-#define _PF_UNSUPPORTED_STOP(reason, line, english) ::pineforge::pine_unsupported_stop(reason, line, english)
-#define _PF_STRING_STOP(reason, english) ::pineforge::pine_string_stop(reason, english)
-#define _PF_ENGINE_INVARIANT(english, legacy_type) ::pineforge::pine_engine_invariant(english)
-#define _PF_INVARIANT_AT(container, index) _pf_invariant_at(container, index)
-#define _PF_SETTING_FAILURE(strategy, entrypoint, message, reason) (strategy)->_pf_record_setting_failure(entrypoint, message, [] { return reason ? ::pineforge::RunFailureInfo(::pineforge::RunFailureCode::setting_rejected, {{"entrypoint", entrypoint}, {"reason", reason}}) : ::pineforge::RunFailureInfo(::pineforge::RunFailureCode::setting_rejected, {{"entrypoint", entrypoint}}); })
-#define _PF_NO_DATA_STOP(function, call, line, english) pine_runtime_error(std::string(english))
-#define _PF_OTHER_SYMBOL_STOP(function, symbol, call, line, english) pine_runtime_error(std::string(english))
-#define _PF_ARRAY_STOP(reason, method, english) pine_runtime_error(english)
-#define _PF_COLLECTION_STOP(reason, object, english) pine_runtime_error(english)
-#define _PF_NA_STOP(object, english) throw std::runtime_error(english)
-#define _PF_LIMIT_STOP(limit, max, english) throw std::length_error(english)
-#define _PF_UNSUPPORTED_STOP(reason, line, english) pine_runtime_error(std::string(english))
-#define _PF_STRING_STOP(reason, english) pine_runtime_error(std::string(english))
-#define _PF_ENGINE_INVARIANT(english, legacy_type) throw legacy_type(english)
-#define _PF_INVARIANT_AT(container, index) (container).at(index)
-#define _PF_SETTING_FAILURE(strategy, entrypoint, message, reason) (strategy)->_pf_record_setting_failure(entrypoint, message)
-#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess) , tz, sess
-#define PF_PINE_TIME_SESSION_DAY_ARGS(tz, sess)
-#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess) , tz, sess
-#define PF_VWAP_SESSION_ANCHOR_ARGS(tz, sess)'''.splitlines())
-# Macro spellings used by the producer subset and its standard-library calls.
-# This is not a table of every macro available to arbitrary C++; foreign
-# sources require native receipt confirmation independently of this scanner.
-_RELEASE_MACROS = frozenset(
-    re.match(r"#define ([A-Za-z_][A-Za-z0-9_]*)\(", line).group(1)
-    for line in _RELEASE_PRODUCER_DEFINES) | frozenset({
-        "assert", "offsetof", "setjmp", "va_arg", "va_copy", "va_end", "va_start",
-        "INT8_C", "INT16_C", "INT32_C", "INT64_C", "INTMAX_C",
-        "UINT8_C", "UINT16_C", "UINT32_C", "UINT64_C", "UINTMAX_C"})
-_RELEASE_OPERATORS = ("...", "->*", "::", "&&", "||", "==", "!=", "<=", ">=",
-                      "++", "--", "->", ".*", "+=", "-=", "*=", "/=", "%=",
-                      "&=", "|=", "^=", "<<", ">>", "##")
-_RELEASE_STRATEGY_ENUMS = {
-    "default_qty_type": ("QtyType", ("FIXED", "PERCENT_OF_EQUITY", "CASH")),
-    "commission_type": ("CommissionType", ("PERCENT", "CASH_PER_ORDER", "CASH_PER_CONTRACT")),
-}
-# The producer's adapter hooks, the only other constructor statements it emits.
-_RELEASE_ADAPTER_STATEMENTS = tuple(
-    ["pineforge", "::", "source", "::", "PineStrategyHost", "::", hook, "(", ")", ";"]
-    for hook in ("attach_pine_execution_adapter", "enable_pine_intraday_cap"))
-# The producer's other PineStrategyConfig members: recognized, not provenance.
-_RELEASE_CONFIG_OTHER = frozenset({"margin_long", "margin_short", "src_series_active"})
-
-
-def _release_domain(value):
-    """The product scalar domain; known out-of-domain evidence is refused."""
-    if type(value) is int and not _JS_MIN_SAFE_INTEGER <= value <= _JS_MAX_SAFE_INTEGER:
-        raise ValueError("native integer outside the product domain")
-    if type(value) is float and not math.isfinite(value):
-        raise ValueError("native number outside the product domain")
-    return value
-
-
-def _release_receipt_value(text, receipt_type):
-    """One receipt scalar parsed by the receipt's own declared type, or None."""
-    if not isinstance(text, str):
-        return None
-    if receipt_type in ("int", "enum"):
-        return int(text) if re.fullmatch(r'[+-]?[0-9]+', text) else None
-    if receipt_type == "float":
-        # The settings receipt spells a non-finite native number "na".
-        if text == "na":
-            return math.nan
-        if text.strip().lower().lstrip("+-") in ("inf", "infinity", "nan"):
-            return float(text)
-        return float(text) if _RELEASE_DECIMAL.fullmatch(text) else None
-    if receipt_type == "bool":
-        return {"true": True, "false": False}.get(text)
-    if receipt_type in ("string", "source"):
-        return text
-    return None
-
-
-def _release_cpp_tokens(text):
-    """Flat lexical scan: no C++ evaluation, scopes or name lookup.
-
-    Each token is (text, start, end, kind, directive, branches): kind is
-    ident/number/string (unprefixed ordinary literal)/literal/op, directive
-    marks a preprocessor line and branches the enclosing conditional groups.
-    Returns (tokens, trusted). trusted is False for a line splice, a backslash
-    outside a literal (universal-character names), or a directive the producer
-    never emits. Raises _ReleaseUnreadable for an undelimitable context."""
-    tokens = _ReleaseTokens()
-    tokens.groups = {}
-    trusted = re.search(r'\\[ \t\f\v]*(?:\r\n|\n|\r)', text) is None
-    stack = []
-    position = 0
-    line_start = True
-    directive = None
-    settings_include = False
-    inactive_settings = set()
-    length = len(text)
-
-    def close_directive():
-        nonlocal trusted, settings_include
-        words = [token[0] for token in directive]
-        name = words[1] if len(words) > 1 else ""
-        if name in ("if", "ifdef", "ifndef"):
-            opener = tuple([name] + words[2:])
-            instance = len(tokens.groups)
-            tokens.groups[instance] = [opener]
-            if opener == _RELEASE_SETTINGS_BRANCH and not settings_include:
-                inactive_settings.add(instance)
-            stack.append((opener, opener, instance))
-        elif name in ("elif", "else"):
-            if not stack:
-                raise _ReleaseUnreadable("unbalanced conditional")
-            opener, _, instance = stack[-1]
-            branch = tuple([name] + words[2:])
-            tokens.groups[instance].append(branch)
-            stack[-1] = (opener, branch, instance)
-        elif name == "endif":
-            if not stack:
-                raise _ReleaseUnreadable("unbalanced conditional")
-            stack.pop()
-        elif name == "include":
-            # Only the producer's engine and standard headers, never a path
-            # that could reach a header of the caller's.
-            header = "".join(words[3:-1])
-            if not (len(words) > 3 and words[2] == "<" and words[-1] == ">"
-                    and ".." not in header
-                    and re.fullmatch(r"pineforge/[A-Za-z0-9_/]+\.hpp|[a-z_]+", header)):
-                trusted = False
-            # The pinned producer includes this header before emitting any
-            # settings guard. Its first include defines PF_SETTINGS_API_VERSION.
-            if (header == "pineforge/checked_settings.hpp" and
-                    (not stack or all(opener == branch == (
-                        "if", "__has_include", "(", "<", "pineforge", "/",
-                        "checked_settings", ".", "hpp", ">", ")")
-                                      for opener, branch, _ in stack))):
-                settings_include = True
-        elif name == "define":
-            line = re.sub(r"\s+", " ", text[directive[0][1]:directive[-1][2]])
-            if line not in _RELEASE_PRODUCER_DEFINES:
-                trusted = False
-        elif name not in ("", "error"):
-            trusted = False
-
-    while position < length:
-        start = position
-        char = text[position]
-        if char in "\r\n":
-            if directive is not None:
-                close_directive()
-                directive = None
-            line_start = True
-            position += 1
-            continue
-        if char.isspace():
-            position += 1
-            continue
-        if text.startswith("//", position):
-            end = text.find("\n", position)
-            position = length if end < 0 else end
-            continue
-        if text.startswith("/*", position):
-            end = text.find("*/", position + 2)
-            if end < 0:
-                raise _ReleaseUnreadable("unterminated C++ comment")
-            if directive is not None and "\n" in text[position:end]:
-                raise _ReleaseUnreadable("multi-line comment in a directive")
-            position = end + 2
-            continue
-        kind = "op"
-        if char == "#" and line_start and directive is None:
-            directive = []
-            position += 1
-        elif char.isalpha() or char == "_":
-            position += 1
-            while position < length and (text[position].isalnum() or text[position] == "_"):
-                position += 1
-            word = text[start:position]
-            kind = "ident"
-            if position < length and text[position] == '"' and word in ("R", "u8R", "uR", "UR", "LR"):
-                match = re.compile(r'"([^ ()\\\t\v\f\r\n]{0,16})\(').match(text, position)
-                if not match:
-                    raise _ReleaseUnreadable("malformed raw string literal")
-                end = text.find(")" + match.group(1) + '"', match.end())
-                if end < 0:
-                    raise _ReleaseUnreadable("unterminated raw string literal")
-                position = end + len(match.group(1)) + 2
-                kind = "literal"
-            elif position < length and text[position] in "\"'" and word in ("u8", "u", "U", "L"):
-                kind = None
-        elif "0" <= char <= "9" or (char == "." and position + 1 < length
-                                    and "0" <= text[position + 1] <= "9"):
-            position += 1
-            while position < length:
-                current = text[position]
-                if current in "+-" and text[position - 1] in "eEpP":
-                    position += 1
-                elif current == "'":
-                    # No producer number contains a digit separator. Refuse
-                    # before a quote can be misread as the start of a literal.
-                    trusted = False
-                    position += 1
-                elif current.isascii() and (current.isalnum() or current in "_."):
-                    position += 1
-                else:
-                    break
-            kind = "number"
-        elif char not in "\"'":
-            if char == "\\":
-                trusted = False
-            # Digraphs (%: <% %> <: :>) would hide a directive or a brace;
-            # `<::` not followed by `:` or `>` is the ordinary `<` `::`.
-            pair = text[position:position + 2]
-            if pair in ("%:", "<%", "%>", ":>") or (
-                    pair == "<:" and (text[position:position + 3] != "<::"
-                                      or text[position + 3:position + 4] in (":", ">"))):
-                trusted = False
-            operator = next((op for op in _RELEASE_OPERATORS
-                             if text.startswith(op, position)), char)
-            position += len(operator)
-        if kind is None or (kind == "op" and char in "\"'"):
-            quote = text[position]
-            kind = "string" if start == position and quote == '"' else "literal"
-            position += 1
-            while position < length and text[position] != quote:
-                if text[position] in "\r\n":
-                    raise _ReleaseUnreadable("unterminated C++ literal")
-                position += 2 if text[position] == "\\" else 1
-            if position >= length:
-                raise _ReleaseUnreadable("unterminated C++ literal")
-            position += 1
-        line_start = False
-        token = (text[start:position], start, position, kind,
-                 directive is not None, tuple(stack))
-        if directive is not None:
-            directive.append(token)
-        # Before the defining include this metadata branch is inactive. Do
-        # not treat its getters, symbol reads or constructor text as code.
-        if token[4] or not any(instance in inactive_settings for _, _, instance in stack):
-            tokens.append(token)
-    if directive is not None:
-        close_directive()
-    if stack:
-        raise _ReleaseUnreadable("unterminated conditional")
-    brackets = []
-    closing = {"(": ")", "[": "]", "{": "}"}
-    for token in tokens:
-        if token[4] or token[3] != "op":
-            continue
-        if token[0] in closing:
-            brackets.append(closing[token[0]])
-        elif token[0] in (")", "]", "}"):
-            if not brackets or token[0] != brackets[-1]:
-                trusted = False
-            else:
-                brackets.pop()
-    # Alternative preprocessor arms can repeat an opening function brace
-    # before a shared closing brace. This flat scan checks mismatched closers,
-    # not the balance of the concatenation of mutually exclusive arms.
-    # The producer's leading-comma macros are invoked only as
-    # `NAME(syminfo_.timezone, syminfo_.session)` (tables.py, visit_call.py,
-    # visit_expr.py); any other invocation could splice a declarator.
-    for index, token in enumerate(tokens):
-        if (token[3] == "ident" and not token[4] and token[0] in (
-                "PF_PINE_TIME_SESSION_DAY_ARGS", "PF_VWAP_SESSION_ANCHOR_ARGS")
-                and [item[0] for item in tokens[index + 1:index + 10]] != [
-                    "(", "syminfo_", ".", "timezone", ",", "syminfo_", ".", "session", ")"]):
-            trusted = False
-    # Names a certified form relies on are never redeclared or aliased: `std`
-    # and `checked_settings` only qualify, `pineforge` only qualifies or is the
-    # producer's `using namespace pineforge;`.
-    for index, token in enumerate(tokens):
-        if token[3] != "ident" or token[0] not in ("std", "pineforge", "checked_settings"):
-            continue
-        following = tokens[index + 1][0] if index + 1 < len(tokens) else None
-        preceding = [item[0] for item in tokens[max(0, index - 2):index]]
-        if token[4] and (preceding[-1:] in (["<"], ["/"]) and following in ("/", ".", ">")):
-            continue  # a header-name component of #include / __has_include
-        if following == "::" and (token[0] != "checked_settings" or preceding[-1:] == ["::"]):
-            continue
-        if (token[0] == "pineforge" and following == ";" and preceding == ["using", "namespace"]
-                and not token[4] and token[5] == ()):
-            continue
-        trusted = False
-    return tokens, trusted
-
-
-def _release_code_context(token):
-    """Code the producer emits: no directive line, and only inside the first
-    branch of its settings guard or the #ifdef / #else branch of its security
-    guard."""
-    return not token[4] and all(
-        (opener == _RELEASE_SETTINGS_BRANCH and branch == opener)
-        or (opener == _RELEASE_SECURITY_GUARD and branch in (opener, ("else",)))
-        for opener, branch, _ in token[5])
-
-
-def _release_previous(tokens, index):
-    """The previous code token, skipping preprocessor lines."""
-    index -= 1
-    while index >= 0 and tokens[index][4]:
-        index -= 1
-    return tokens[index] if index >= 0 else None
-
-
-def _release_closing(tokens, index, directives=False):
-    """Index of the token closing the bracket opened at index, or None. A
-    preprocessor line inside refuses unless directives (a body) are allowed."""
-    pairs = {"(": ")", "[": "]", "{": "}"}
-    expected = []
-    for position in range(index, len(tokens)):
-        word = tokens[position][0]
-        if tokens[position][4]:
-            if directives:
-                continue
-            return None
-        if word in pairs and tokens[position][3] == "op":
-            expected.append(pairs[word])
-        elif word in (")", "]", "}") and tokens[position][3] == "op":
-            if not expected or expected.pop() != word:
-                return None
-            if not expected:
-                return position
-    return None
-
-
-def _release_declarator_risk(tokens, index):
-    """True when the call at index could be spelled as a declarator instead:
-    right after a comma at statement level (an init-declarator list), or
-    wrapped only in parentheses that follow `>` or a (qualified) name at the
-    start of a statement, as in `T (get_input_int("x", 1));`."""
-    previous = _release_previous_index(tokens, index)
-    if previous >= 0 and tokens[previous][0] == ",":
-        depth = 0
-        position = _release_previous_index(tokens, previous)
-        while position >= 0:
-            token = tokens[position]
-            if token[3] == "op" and token[0] in (")", "]", "}"):
-                depth += 1
-            elif token[3] == "op" and token[0] in ("(", "[", "{"):
-                if not depth:
-                    if token[0] == "{":
-                        return True
-                    # for/if/switch/while parentheses admit a declaration.
-                    opener = _release_previous(tokens, position)
-                    if token[0] == "(" and opener is not None and opener[0] in (
-                            "for", "if", "switch", "while"):
-                        return True
-                    break
-                depth -= 1
-            elif token[0] == ";" and not depth:
-                return True
-            position = _release_previous_index(tokens, position)
-        else:
-            return True
-    while previous >= 0 and tokens[previous][0] == "(":
-        before = _release_previous_index(tokens, previous)
-        if before >= 0 and tokens[before][0] == "(":
-            previous = before
-            continue
-        if before >= 0 and tokens[before][0] in (">", ">>"):
-            return True
-        if before < 0 or tokens[before][3] != "ident" or tokens[before][0] in \
-                _RELEASE_EXPRESSION_KEYWORDS:
-            return False
-        head = before
-        while True:
-            prior = _release_previous_index(tokens, head)
-            if prior >= 0 and tokens[prior][0] == "::":
-                qualifier = _release_previous_index(tokens, prior)
-                if qualifier >= 0 and tokens[qualifier][3] == "ident":
-                    head = qualifier
-                    continue
-                prior = qualifier
-            return prior < 0 or tokens[prior][0] in (";", "{", "}", ":")
-    return False
-
-
-def _release_getter_calls(tokens):
-    """Recognized getter calls, and whether every getter-family token is one.
-
-    A recognized call is one of the six producer getters in code context,
-    after an expression token, with a plain literal title and exactly one
-    balanced default argument: name ( "title" , default ). A getter call of
-    that shape inside a macro argument is returned apart (never certified)."""
-    calls = []
-    macro_calls = []
-    intact = True
-    # Code tokens inside an argument of a function-like macro invocation.
-    in_macro = [False] * len(tokens)
-    stack = []
-    for index, token in enumerate(tokens):
-        if token[4]:
-            continue
-        in_macro[index] = any(marker for _, marker in stack)
-        if token[3] == "op" and token[0] in ("(", "[", "{"):
-            previous = _release_previous(tokens, index)
-            stack.append(({"(": ")", "[": "]", "{": "}"}[token[0]],
-                          token[0] == "(" and previous is not None and previous[3] == "ident"
-                          and previous[0] in _RELEASE_MACROS))
-        elif token[3] == "op" and token[0] in (")", "]", "}"):
-            if not stack or stack[-1][0] != token[0]:
-                intact = False
-            else:
-                stack.pop()
-    for index, token in enumerate(tokens):
-        if token[3] != "ident" or not token[0].startswith("get_input_"):
-            continue
-        if in_macro[index]:
-            close = (_release_closing(tokens, index + 1)
-                     if index + 4 < len(tokens) and tokens[index + 1][0] == "(" else None)
-            if (token[0] in _RELEASE_GETTERS and _release_code_context(token)
-                    and close is not None and tokens[index + 2][3] == "string"
-                    and tokens[index + 3][0] == "," and close > index + 4):
-                macro_calls.append((index, close, _RELEASE_GETTERS[token[0]],
-                                    tokens[index + 2][0][1:-1], tokens[index + 4:close]))
-            else:
-                intact = False
-            continue
-        previous = _release_previous(tokens, index)
-        position = _release_previous_index(tokens, index)
-        if previous is not None and previous[0] == ")" and previous[3] == "op":
-            # `( <producer cast type> ) get_input_*(...)`: read the context
-            # before the cast; the cast is not part of the input.
-            kind = _release_previous_index(tokens, position)
-            opening = _release_previous_index(tokens, kind) if kind >= 0 else -1
-            if (kind >= 0 and tokens[kind][0] in _RELEASE_PRODUCER_CASTS
-                    and opening >= 0 and tokens[opening][0] == "("):
-                previous = _release_previous(tokens, opening)
-        elif previous is not None and previous[0] == "(":
-            # A function-style cast `int(get_input_*(...))` is not on the list.
-            callee = _release_previous(tokens, position)
-            if callee is not None and callee[0] in _RELEASE_BUILTIN_TYPES:
-                previous = None
-        close = (_release_closing(tokens, index + 1)
-                 if index + 4 < len(tokens) and tokens[index + 1][0] == "(" else None)
-        if (token[0] not in _RELEASE_GETTERS or not _release_code_context(token)
-                or previous is None or previous[0] not in _RELEASE_CALL_CONTEXT
-                or previous[3] not in ("op", "ident")
-                or close is None or tokens[index + 2][3] != "string"
-                or tokens[index + 3][0] != "," or close <= index + 4
-                or _release_declarator_risk(tokens, index)):
-            intact = False
-            continue
-        default = tokens[index + 4:close]
-        depth = 0
-        for item in default:
-            if item[3] == "op" and item[0] in ("(", "[", "{"):
-                depth += 1
-            elif item[3] == "op" and item[0] in (")", "]", "}"):
-                depth -= 1
-            elif depth == 0 and item[0] == ",":
-                intact = False
-                break
-        else:
-            calls.append((index, close, _RELEASE_GETTERS[token[0]], tokens[index + 2][0][1:-1],
-                          default))
-    return calls, intact, macro_calls
-
-
-def _release_previous_index(tokens, index):
-    """Index of the previous code token, skipping preprocessor lines, or -1."""
-    index -= 1
-    while index >= 0 and tokens[index][4]:
-        index -= 1
-    return index
-
-
-def _release_pure_read(tokens, index):
-    """The closed list of producer read positions for a symbolic default.
-
-    R1 `auto _pna_l|_pna_r = ( SYMBOL ) ;` (visit_expr.py _emit_na_relational):
-    the parenthesis follows `=`, so it is the initializer's expression, never
-    a declarator. R2 `( __switch_val_<n> == SYMBOL ) {` (visit_stmt.py
-    _visit_switch / _visit_if_switch_expr): an equality operand is an
-    expression, never a declarator."""
-    def words(start, stop):
-        if start < 0 or stop > len(tokens) or any(tokens[i][4] for i in range(start, stop)):
-            return None
-        return [tokens[i][0] for i in range(start, stop)]
-    if (words(index - 4, index) in (["auto", "_pna_l", "=", "("], ["auto", "_pna_r", "=", "("])
-            and words(index + 1, index + 3) == [")", ";"]):
-        return True
-    before = words(index - 3, index)
-    return (before is not None and before[0] == "(" and before[2] == "=="
-            and re.fullmatch(r"__switch_val_[0-9]+", before[1]) is not None
-            and words(index + 1, index + 3) == [")", "{"])
-
-
-def _release_symbol_occurrences(tokens, symbol, calls):
-    """Classify every occurrence of symbol: (declarations, other count).
-
-    Recognized: the global `[static] const|constexpr int SYMBOL = ...;`, a
-    whole numeric getter default, the producer's checked-settings metadata
-    default `{"title", "enum", ::pineforge::checked_settings::number(SYMBOL),`,
-    and the pure reads of _release_pure_read. Every other occurrence, in any
-    syntactic position, is counted against it."""
-    uses = {call[4][0][1] for call in calls
-            if len(call[4]) == 1 and call[4][0][0] == symbol
-            and call[2] in ("int", "int64", "double")}
-    metadata = ("{", None, ",", '"enum"', ",", "::", "pineforge", "::",
-                "checked_settings", "::", "number", "(")
-    declarations = []
-    others = 0
-    depth = 0
-    for index, token in enumerate(tokens):
-        if not token[4] and token[3] == "op" and token[0] in ("{", "}"):
-            depth += 1 if token[0] == "{" else -1
-        if token[0] != symbol or token[3] != "ident":
-            continue
-        if token[1] in uses:
-            continue
-        if _release_code_context(token) and _release_pure_read(tokens, index):
-            continue
-        window = tokens[index - 12:index] if index >= 12 else []
-        if (_release_code_context(token) and window
-                and all(not item[4] and expected in (None, item[0])
-                        for expected, item in zip(metadata, window))
-                and window[1][3] == "string" and window[3][3] == "string"
-                and index + 2 < len(tokens)
-                and tokens[index + 1][0] == ")" and tokens[index + 2][0] == ","):
-            continue
-        end = index + 2
-        while end < len(tokens) and tokens[end][0] != ";" and not tokens[end][4]:
-            end += 1
-        kind = _release_previous_index(tokens, index)
-        qualifier = _release_previous_index(tokens, kind) if kind >= 0 else -1
-        head = _release_previous_index(tokens, qualifier) if qualifier >= 0 else -1
-        if head >= 0 and tokens[head][0] == "static":
-            head = _release_previous_index(tokens, head)
-        if (not token[4] and token[5] == () and depth == 0
-                and kind >= 0 and tokens[kind][0] == "int"
-                and qualifier >= 0 and tokens[qualifier][0] in ("const", "constexpr")
-                and (head < 0 or tokens[head][0] in (";", "}"))
-                and index + 2 < end < len(tokens) and tokens[index + 1][0] == "="
-                and tokens[end][0] == ";"):
-            declarations.append((index, tokens[index + 2:end]))
-        else:
-            others += 1
-    return declarations, others
-
-
-def _release_symbolic_default(tokens, trusted, calls, symbol, declared_type):
-    """A unique, positively recognized global integer constant, or a reason."""
-    if not trusted:
-        return None, "unsupported_binding"
-    declarations, others = _release_symbol_occurrences(tokens, symbol, calls)
-    if len(declarations) + others > 1:
-        return None, "ambiguous_binding"
-    if len(declarations) != 1:
-        return None, "unsupported_binding"
-    words = "".join(item[0] for item in declarations[0][1])
-    if (not all(item[3] in ("number", "op") for item in declarations[0][1])
-            or not _RELEASE_INTEGER.fullmatch(words)
-            or not -(2 ** 31) <= int(words) < 2 ** 31):
-        return None, "unsupported_default"
-    return _release_scalar(words, declared_type), None
-
-
-def _release_source_bound(tokens, calls, symbol):
-    """`_src_<selector>_` is only a getter default or a member access."""
-    defaults = {call[4][0][1] for call in calls
-                if len(call[4]) == 1 and call[4][0][0] == symbol}
-    for index, token in enumerate(tokens):
-        if token[0] == symbol and token[3] == "ident" and token[1] not in defaults:
-            if token[4] or index + 1 >= len(tokens) or tokens[index + 1][0] != ".":
-                return False
-    return True
-
-
-def _release_literal_default(words, kinds, declared_type):
-    """A recognized literal default for a getter type, or a refusal reason."""
-    text = "".join(words)
-    if declared_type in ("int", "int64", "double"):
-        if (not 1 <= len(words) <= 2 or kinds[-1] != "number"
-                or (len(words) == 2 and words[0] not in "+-")
-                or not _RELEASE_DECIMAL.fullmatch(text)):
-            return None, "unsupported_default"
-        value = float(text)
-        _release_domain(value)
-        if declared_type == "double":
-            return value, None
-        if not value.is_integer():
-            return None, "unsupported_default"
-        integer = int(text) if _RELEASE_INTEGER.fullmatch(text) else int(value)
-        bits = 32 if declared_type == "int" else 64
-        if not -(2 ** (bits - 1)) <= integer < 2 ** (bits - 1):
-            return None, "unsupported_default"
-        return _release_domain(integer), None
-    if declared_type == "bool":
-        if words in (["true"], ["false"]):
-            return words == ["true"], None
-        return None, "unsupported_default"
-    if declared_type == "string":
-        if kinds == ["string"]:
-            literal = words[0]
-        elif (words[:4] == ["std", "::", "string", "("] and len(words) == 6
-                and kinds[4] == "string" and words[5] == ")"):
-            literal = words[4]
-        else:
-            return None, "unsupported_default"
-        try:
-            return _release_cpp_input_name(literal[1:-1]), None
-        except ValueError:
-            return None, "unsupported_default"
-    return None, "unsupported_default"
-
-
-def _release_resolve_default(tokens, trusted, calls, declared_type, words, default):
-    """One getter occurrence's default: (value, reason, symbolic)."""
-    kinds = [item[3] for item in default]
-    if declared_type == "source":
-        selector = re.fullmatch(r"_src_([a-z0-9]+)_", words[0]) if len(words) == 1 else None
-        if not selector or selector.group(1) not in _RELEASE_SOURCE_SELECTORS:
-            return None, "unsupported_default", False
-        if not _release_source_bound(tokens, calls, words[0]):
-            return None, "unsupported_binding", False
-        return selector.group(1), None, False
-    if (declared_type in ("int", "int64", "double") and len(words) == 1
-            and kinds == ["ident"] and _release_codegen_identifier(words[0])):
-        value, reason = _release_symbolic_default(tokens, trusted, calls, words[0], declared_type)
-        return value, reason, True
-    value, reason = _release_literal_default(list(words), kinds, declared_type)
-    return value, reason, False
-
-
-def _release_branch_dependent(tokens, occurrences):
-    """True when an occurrence sits in the producer's security guard and some
-    branch of that conditional (an implicit empty #else included) lacks an
-    identical (getter type, default) occurrence of the same title."""
-    for declared_type, words, _, _, branches in occurrences:
-        for opener, _, instance in branches:
-            if opener != _RELEASE_SECURITY_GUARD:
-                continue
-            arms = tokens.groups.get(instance, [opener])
-            if arms != [opener, ("else",)]:
-                # Coverage needs the producer's explicit #else; otherwise a
-                # branch (an implicit empty one included) is missing.
-                return True
-            for arm in arms:
-                if not any(other[0] == declared_type and other[1] == words
-                           and (opener, arm, instance) in other[4] for other in occurrences):
-                    return True
-    return False
-
-
-def _release_legacy_declarations(cpp_text, receipt=None, *, allow_unresolved=False):
-    """Typed legacy defaults certified by the positive allowlist above.
-
-    Returns {native name: {"type", "default", "_raw_default", "_reason"}}; an
-    uncertified default is None with a stable reason. A title read by getters
-    that disagree, or whose getter depends on a security-guard branch, carries
-    its resolvable `_candidates` for receipt arbitration in normalization.
-    Raises ValueError for a reason unless allow_unresolved, and for known
-    out-of-domain evidence."""
-    try:
-        tokens, trusted = _release_cpp_tokens(cpp_text)
-    except _ReleaseUnreadable:
-        if not allow_unresolved:
-            raise
-        return None
-    calls, intact, macro_calls = _release_getter_calls(tokens)
-    for _, _, declared_type, _, default in calls + macro_calls:
-        if declared_type in ("int", "int64", "double"):
-            # Concrete literal evidence meets the domain before any refusal.
-            _release_literal_default([item[0] for item in default],
-                                     [item[3] for item in default], declared_type)
-    in_macros = {}
-    for _, _, declared_type, spelling, default in macro_calls:
-        try:
-            name = _release_cpp_input_name(spelling)
-        except ValueError:
-            intact = False
-            continue
-        in_macros.setdefault(name, (declared_type, cpp_text[default[0][1]:default[-1][2]]))
-    rows = {}
-    for index, close, declared_type, spelling, default in calls:
-        try:
-            name = _release_cpp_input_name(spelling)
-        except ValueError:
-            intact = False
-            continue
-        words = [item[0] for item in default]
-        raw = cpp_text[default[0][1]:default[-1][2]]
-        rows.setdefault(name, []).append(
-            (declared_type, tuple(words), raw, default, tokens[index][5]))
-    declared = {}
-    for name, occurrences in rows.items():
-        declared_type, words, raw, default, _ = occurrences[0]
-        metadata = {"type": declared_type, "default": None, "_raw_default": raw,
-                    "_reason": None, "_types": sorted({item[0] for item in occurrences})}
-        pairs = []
-        for occurrence in occurrences:
-            if all(occurrence[:2] != pair[:2] for pair in pairs):
-                pairs.append(occurrence)
-        if not intact or not trusted:
-            metadata["_reason"] = "unsupported_binding"
-        elif len(pairs) > 1 or _release_branch_dependent(tokens, occurrences):
-            # Never first-wins: the native receipt must pick exactly one.
-            candidates = []
-            failures = []
-            for pair_type, pair_words, pair_raw, pair_default, _ in pairs:
-                value, reason, _ = _release_resolve_default(
-                    tokens, trusted, calls, pair_type, list(pair_words), pair_default)
-                if reason is not None:
-                    failures.append(reason)
-                elif all((pair_type, repr(value)) != (kind, repr(seen))
-                         for kind, seen, _ in candidates):
-                    candidates.append((pair_type, value, pair_raw))
-            metadata["_candidates"] = candidates
-            # With no readable declaration the first one's own refusal stands
-            # (as before this round); otherwise the receipt has to choose.
-            metadata["_reason"] = (failures[0] if failures and not candidates
-                                   else "ambiguous_binding")
-        else:
-            metadata["default"], metadata["_reason"], symbolic = _release_resolve_default(
-                tokens, trusted, calls, declared_type, list(words), default)
-            if symbolic:
-                metadata["_symbolic"] = True
-        if name in in_macros:
-            # A getter of this title sits in a macro argument, which the
-            # replacement list may drop or repeat: no declaration to certify.
-            metadata.pop("_candidates", None)
-            metadata.pop("_symbolic", None)
-            metadata["_reason"] = "macro_argument"
-        if metadata["_reason"]:
-            metadata["default"] = None
-            if not allow_unresolved:
-                raise ValueError(metadata["_reason"])
-        declared[name] = metadata
-    for name, (declared_type, raw) in in_macros.items():
-        if name not in declared:
-            if not allow_unresolved:
-                raise ValueError("macro_argument")
-            declared[name] = {"type": declared_type, "default": None, "_raw_default": raw,
-                              "_reason": "macro_argument", "_types": [declared_type]}
-    return declared
 
 
 def _release_settings_receipt(lib, state, checked):
-    if not hasattr(lib, "strategy_get_effective_settings"):
+    if not checked or not hasattr(lib, "strategy_get_effective_settings"):
         return None
     try:
         required = ctypes.c_size_t()
@@ -1646,515 +655,79 @@ def _release_receipt_rows(receipt, section):
     return result
 
 
-class _ReleaseRefusal:
-    """An uncertified legacy strategy() default: a stable reason and raw token."""
-
-    __slots__ = ("reason", "raw")
-
-    def __init__(self, reason, raw=None):
-        self.reason = reason
-        self.raw = raw
-
-
-def _release_statements(tokens, start, end):
-    """Top-level statements of a body, as token index lists (no directives)."""
-    statements = []
-    statement = []
-    depth = 0
-    for index in range(start, end):
-        token = tokens[index]
-        if token[4]:
-            continue
-        statement.append(index)
-        if token[3] == "op" and token[0] in ("(", "[", "{"):
-            depth += 1
-        elif token[3] == "op" and token[0] in (")", "]", "}"):
-            depth -= 1
-            following = index + 1
-            while following < end and tokens[following][4]:
-                following += 1
-            if (depth == 0 and token[0] == "}"
-                    and (following >= end or tokens[following][0] not in (";", ",", ")"))):
-                statements.append(statement)
-                statement = []
-        elif depth == 0 and token[0] == ";":
-            statements.append(statement)
-            statement = []
-    if statement:
-        statements.append(statement)
-    return statements
+def _generated_cpp_sha256(path):
+    """The digest of the C++ file the run names. A file that cannot be read raises."""
+    if not path:
+        return None
+    digest = hashlib.sha256()
+    with open(path, "rb") as source:
+        for piece in iter(lambda: source.read(65536), b""):
+            digest.update(piece)
+    return digest.hexdigest()
 
 
-def _release_strategy_value(key, rhs, enum_bound):
-    """One recognized strategy() default, or a _ReleaseRefusal."""
-    words = [token[0] for token in rhs]
-    kinds = [token[3] for token in rhs]
-    declared_type = _RELEASE_OVERRIDE_TYPES[key]
-    if key in _RELEASE_STRATEGY_ENUMS:
-        enum_name, members = _RELEASE_STRATEGY_ENUMS[key]
-        names = _QTY_TYPE if key == "default_qty_type" else _COMM_TYPE
-        inner = words
-        if inner[:5] == ["static_cast", "<", "int", ">", "("] and inner[-1:] == [")"]:
-            inner = inner[5:-1]
-        for prefix in ([], ["::"], ["pineforge", "::"], ["::", "pineforge", "::"]):
-            if (enum_bound and len(inner) == len(prefix) + 3
-                    and inner[:len(prefix)] == prefix
-                    and inner[len(prefix):len(prefix) + 2] == [enum_name, "::"]
-                    and inner[-1] in members):
-                return names[inner[-1]]
-        if words in (["0"], ["1"], ["2"]) and kinds == ["number"]:
-            return names[members[int(words[0])]]
-        return _ReleaseRefusal("unsupported_default")
-    if declared_type == "bool" or key == "close_entries_rule":
-        # close_entries_rule_any is a native bool: only true/false are read.
-        if words in (["true"], ["false"]):
-            value = words == ["true"]
-            return ("ANY" if value else "FIFO") if key == "close_entries_rule" else value
-        return _ReleaseRefusal("unsupported_default")
-    text = "".join(words)
-    if (not 1 <= len(words) <= 2 or kinds[-1] != "number"
-            or (len(words) == 2 and words[0] not in "+-")
-            or not _RELEASE_DECIMAL.fullmatch(text)):
-        return _ReleaseRefusal("unsupported_default")
-    # A recognized literal is concrete evidence: its domain failure refuses.
-    value = _release_domain(_release_scalar(text, declared_type))
-    if declared_type == "int" and not -(2 ** 31) <= value < 2 ** 31:
-        # PineStrategyConfig's pyramiding and slippage are native int.
-        return _ReleaseRefusal("unsupported_default")
-    return value
-
-
-def _release_legacy_strategy(cpp_text):
-    """strategy() defaults from the one generated constructor, by allowlist.
-
-    Every release key maps to a typed value (the PineStrategyConfig seed when
-    the constructor leaves it alone) or a _ReleaseRefusal. Recognized: one
-    `GeneratedStrategy() [: init] { ... }` holding one
-    `PineStrategyConfig cfg;` with top-level `cfg.<field> = <rhs>;` statements
-    before its single closing `configure_pine_strategy(cfg);`. Pre-R4-C
-    member writes and any other occurrence refuse."""
-    keys = list(_RELEASE_OVERRIDE_TYPES)
-
-    def refuse(reason):
-        return {key: _ReleaseRefusal(reason) for key in keys}
-
-    try:
-        tokens, trusted = _release_cpp_tokens(cpp_text)
-    except _ReleaseUnreadable:
-        return refuse("unsupported_binding")
-    if not trusted:
-        return refuse("unsupported_binding")
-    bodies = []
-    for index, token in enumerate(tokens):
-        previous = _release_previous(tokens, index)
-        if (token[0] != "GeneratedStrategy" or token[3] != "ident" or token[4]
-                or index + 1 >= len(tokens) or tokens[index + 1][0] != "("
-                or (previous is not None and previous[0] == "~")):
-            continue
-        close = _release_closing(tokens, index + 1)
-        if close is None or close + 1 >= len(tokens):
-            return refuse("unsupported_binding")
-        opening = None
-        if tokens[close + 1][0] in ("{", ":") and close != index + 2:
-            # The producer's constructor takes no parameters.
-            return refuse("unsupported_binding")
-        if tokens[close + 1][0] == "{":
-            opening = close + 1
-        elif tokens[close + 1][0] == ":":
-            position = close + 2
-            while position < len(tokens):
-                if tokens[position][3] == "op" and tokens[position][0] in ("(", "{"):
-                    if tokens[position][0] == "{" and tokens[position - 1][0] in (")", "}"):
-                        opening = position
-                        break
-                    skipped = _release_closing(tokens, position, directives=True)
-                    if skipped is None:
-                        break
-                    position = skipped + 1
-                    continue
-                position += 1
-            if opening is None:
-                return refuse("unsupported_binding")
-        else:
-            continue
-        closing = _release_closing(tokens, opening, directives=True)
-        if closing is None:
-            return refuse("unsupported_binding")
-        bodies.append((opening, closing))
-    if len(bodies) != 1:
-        return refuse("ambiguous_binding" if bodies else "unsupported_binding")
-    opening, closing = bodies[0]
-    # The engine's config type and its one configure call, never a local one.
-    for index, token in enumerate(tokens):
-        if token[0] == "PineStrategyConfig" and (
-                token[4] or [item[0] for item in tokens[max(0, index - 4):index]]
-                != ["pineforge", "::", "source", "::"]):
-            return refuse("unsupported_binding")
-    if sum(token[0] == "configure_pine_strategy" for token in tokens) > 1:
-        return refuse("unsupported_binding")
-    enum_bound = {}
-    for key, (enum_name, members) in _RELEASE_STRATEGY_ENUMS.items():
-        enum_bound[key] = all(
-            not token[4] and index + 2 < len(tokens) and tokens[index + 1][0] == "::"
-            and tokens[index + 2][0] in members
-            for index, token in enumerate(tokens) if token[0] == enum_name)
-    cfg_fields = dict(_CFG_FIELD_KEY, calc_on_order_fills="calc_on_order_fills")
-    member_fields = dict(_STRAT_FIELD_KEY, calc_on_order_fills_="calc_on_order_fills")
-    statements = _release_statements(tokens, opening + 1, closing)
-    words_of = [[tokens[index][0] for index in statement] for statement in statements]
-    declarations = []
-    declaring = set()
-    for number, (statement, words) in enumerate(zip(statements, words_of)):
-        if "PineStrategyConfig" not in words:
-            continue
-        at = words.index("PineStrategyConfig")
-        prefix, rest = words[:at], words[at + 1:]
-        if (prefix in (["pineforge", "::", "source", "::"],
-                       ["::", "pineforge", "::", "source", "::"])
-                and len(rest) >= 2 and tokens[statement[at + 1]][3] == "ident"
-                and rest[1:] in ([";"], ["{", "}", ";"], ["(", ")", ";"])
-                and words.count("PineStrategyConfig") == 1):
-            declarations.append(rest[0])
-            declaring.add(number)
-        else:
-            return refuse("unsupported_binding")
-    if len(declarations) > 1:
-        return refuse("ambiguous_binding")
-    variable = declarations[0] if declarations else None
-    assigned = {}
-    configured = 0
-    for number, (statement, words) in enumerate(zip(statements, words_of)):
-        if words in _RELEASE_ADAPTER_STATEMENTS:
-            continue
-        # Nothing else of the constructor may sit in a conditional, the
-        # declaration included.
-        if any(tokens[index][5] != () for index in statement):
-            return refuse("unsupported_binding")
-        if number in declaring:
-            if assigned or configured:
-                return refuse("unsupported_binding")
-            continue
-        if variable is not None and words == ["configure_pine_strategy", "(", variable, ")", ";"]:
-            if number != len(statements) - 1:
-                return refuse("unsupported_binding")
-            configured += 1
-            continue
-        if (variable is not None and len(words) >= 6 and words[0] == variable
-                and words[1] == "." and words[3] == "="
-                and (words[2] in cfg_fields or words[2] in _RELEASE_CONFIG_OTHER)
-                and words[-1] == ";" and words.count(variable) == 1
-                and not any(word in member_fields for word in words)):
-            if configured:
-                return refuse("unsupported_binding")
-            if words[2] in cfg_fields:
-                assigned[cfg_fields[words[2]]] = statement[4:-1]
-            continue
-        # The producer's constructor holds nothing else: refuse the rest.
-        return refuse("unsupported_binding")
-    if variable is None or configured != 1:
-        # Pre-R4-C member writes are not certified: nothing establishes which
-        # member an unqualified field write reaches.
-        return refuse("unsupported_binding")
-    result = dict(STRATEGY_SEED, calc_on_order_fills=False)
-    raws = {}
-    for key in keys:
-        if key in assigned:
-            rhs = [tokens[index] for index in assigned[key]]
-            value = _release_strategy_value(key, rhs, enum_bound.get(key, True))
-            raws[key] = cpp_text[rhs[0][1]:rhs[-1][2]]
-            if isinstance(value, _ReleaseRefusal):
-                value.raw = raws[key]
-            result[key] = value
-    result["_raws"] = raws
-    return result
-
-
-def _release_legacy_receipt_rows(receipt, section="inputs"):
-    """Legacy receipt rows by native name: (unique rows, native-ambiguous
-    names with their number of distinct uncoerced (type, default) pairs, every
-    row, or None when the section is missing or malformed). An empty list
-    therefore means a completely parsed empty section, not a parse failure.
-    A malformed row makes the receipt unusable; a name the receipt lists
-    more than once with differing settings is native-ambiguous (several inputs
-    share that title) and is never used to certify."""
-    rows = receipt.get(section) if isinstance(receipt, dict) else None
-    if not isinstance(rows, list):
-        return {}, {}, None
-    by_name = {}
-    for row in rows:
-        if (not isinstance(row, dict) or not isinstance(row.get("name"), str)
-                or type(row.get("supported")) is not bool
-                or not all(isinstance(row.get(key), str)
-                           for key in ("type", "default", "effective_value"))):
-            return {}, {}, None
-        by_name.setdefault(row["name"], []).append(row)
-    unique = {}
-    ambiguous = {}
-    for name, items in by_name.items():
-        if len({(item["type"], item["default"], item["effective_value"], item["supported"])
-                for item in items}) == 1:
-            unique[name] = items[0]
-        else:
-            ambiguous[name] = len({(item["type"], item["default"]) for item in items})
-    return unique, ambiguous, rows
-
-
-def normalize_release_provenance(provenance, cpp_text, receipt, checked):
+def normalize_release_provenance(provenance, receipt, checked):
     """Normalize only the fresh release document, before its fingerprint."""
+    if not checked:
+        return untold_settings(provenance, _RELEASE_OVERRIDE_TYPES)
+    applied_inputs = provenance["applied"]["inputs"]
+    applied_overrides = provenance["applied"]["overrides"]
     # This is the entrypoint's internal run fact, set only by its successful
     # Pine transpile branch. Source contents never establish producer origin.
     producer_source = provenance["codegen"].get("transpiled_from_pine") is True
-    if not producer_source and (not isinstance(receipt, dict)
-                                or type(receipt.get("version")) is not int
-                                or receipt["version"] != 1):
-        receipt = None
-    applied_inputs = provenance["applied"]["inputs"]
-    applied_overrides = provenance["applied"]["overrides"]
-    input_rows = {}
-    override_rows = {}
-    if checked:
-        if receipt is None:
-            raise ValueError("checked settings receipt unavailable")
-        input_rows = _release_receipt_rows(receipt, "inputs")
-        override_rows = _release_receipt_rows(receipt, "overrides")
+    if receipt is None or not producer_source and (
+            not isinstance(receipt, dict) or type(receipt.get("version")) is not int
+            or receipt["version"] != 1):
+        raise ValueError("checked settings receipt unavailable")
+    input_rows = _release_receipt_rows(receipt, "inputs")
+    override_rows = _release_receipt_rows(receipt, "overrides")
 
-    if checked:
-        # Receipt names are native decoded identities. Getter regex captures
-        # contain C++ escapes and must never be joined to these verbatim.
-        declared = {}
-        for name, row in input_rows.items():
-            declared_type = ("source" if row.get("kind") == "source"
-                             else row["type"])
-            scalar_type = ("int" if declared_type == "enum" and row["supported"]
-                           else declared_type)
-            value = _release_scalar(row["effective_value"], scalar_type)
-            # Unsupported means the setter cannot honour an override. Its
-            # getter still evaluates the default; metadata can be a placeholder.
-            default = (_release_scalar(row["default"], scalar_type)
-                       if row["supported"] else value)
-            if declared_type == "source" and not (
-                    value in _RELEASE_SOURCE_SELECTORS and default in _RELEASE_SOURCE_SELECTORS):
-                raise ValueError("noncanonical checked source selector")
-            if not producer_source and row["supported"] is not True:
-                declared[name] = {"type": declared_type, "default": None, "value": None,
-                                  "resolution": {"status": "unresolved",
-                                      "reason": "foreign_unverified_source",
-                                      "raw_default": row["default"]}}
-                continue
-            declared[name] = {"type": declared_type, "default": default,
-                              "value": value}
-        for name, text in applied_inputs.items():
-            # ctypes passes UTF-8 C strings: embedded NUL terminates a key.
-            # Keep the raw applied key, but use the native key for its value.
-            native_name = name.split("\0", 1)[0]
-            if native_name in declared:
-                if "resolution" not in declared[native_name]:
-                    applied_inputs[name] = declared[native_name]["value"]
-            else:
-                declared[name] = {"type": "unknown", "default": None,
-                                  "value": str(text)}
-        provenance["inputs"] = declared
-    else:
-        native_inputs = {name.split("\0", 1)[0]: value.split("\0", 1)[0]
-                         for name, value in applied_inputs.items()}
-        legacy_rows, native_ambiguous, receipt_rows = _release_legacy_receipt_rows(receipt)
-        _, _, override_receipt_rows = _release_legacy_receipt_rows(receipt, "overrides")
-        # Known native scalars meet the product domain before any refusal.
-        for row in (receipt_rows or []) + (override_receipt_rows or []):
-            if row["type"] in ("int", "float") or (row["type"] == "enum" and row["supported"]):
-                for key in ("default", "effective_value"):
-                    # Parse by the row's own type (an integer row's leading
-                    # zeros included) and as a number; check whatever parses.
-                    native_value = _release_receipt_value(row[key], "float")
-                    if native_value is not None:
-                        _release_domain(native_value)
-                        if row["type"] != "float" and native_value.is_integer():
-                            _release_domain(int(native_value))
-                    if row["type"] != "float":
-                        exact = _release_receipt_value(row[key], "int")
-                        if exact is not None:
-                            _release_domain(exact)
-        declared = _release_legacy_declarations(cpp_text, receipt, allow_unresolved=True)
-        unreadable = declared is None
-        declared = declared or {}
-        for name, metadata in declared.items():
-            raw_default = metadata.pop("_raw_default")
-            reason = metadata.pop("_reason")
-            symbolic = metadata.pop("_symbolic", False)
-            candidates = metadata.pop("_candidates", None)
-            # A numeric override the recognized getter consumes is concrete
-            # evidence even when the default itself is refused.
-            for kind in metadata.pop("_types", ()):
-                if kind in ("int", "int64", "double") and name in native_inputs:
-                    try:
-                        converted = _release_legacy_number(native_inputs[name], kind)
-                    except ValueError:
-                        continue
-                    _release_domain(_release_scalar(converted, kind))
-            native = legacy_rows.get(name)
-            distinct = native_ambiguous.get(name, 0)
-            if name in native_ambiguous:
-                # The native settings list this title more than once with
-                # different settings: no single declaration to certify.
-                candidates = None
-                # TOP ruling 2026-10-07 22:58: two or more distinct native
-                # (type, default) pairs share the title; name it, with the count.
-                reason = "duplicate_title" if distinct >= 2 else reason or "ambiguous_binding"
-            if candidates is not None and native is not None and native["supported"] is True:
-                # The receipt arbitrates: exactly one (getter type, default)
-                # must match its own type and default, without coercion.
-                native_default = _release_receipt_value(native["default"], native["type"])
-                matches = [(kind, value) for kind, value, _ in candidates
-                           if native["type"] in _RELEASE_RECEIPT_TYPES[kind]
-                           and type(native_default) is type(value) and native_default == value]
-                if len(matches) == 1:
-                    metadata["type"], metadata["default"] = matches[0]
-                    reason = None
-            declared_type = metadata["type"]
-            default = metadata["default"]
-            value = default
-            if reason is None and name in native_inputs:
-                text = native_inputs[name]
-                if declared_type == "bool":
-                    value = (True if text in ("true", "1") else
-                             False if text in ("false", "0") else default)
-                elif declared_type in ("int", "int64", "double"):
-                    try:
-                        value = _release_legacy_number(text, declared_type)
-                    except ValueError:
-                        value = default
-                    value = _release_domain(_release_scalar(value, declared_type))
-                elif declared_type == "source":
-                    # The native getter falls back from any other selector.
-                    if text not in _RELEASE_SOURCE_SELECTORS:
-                        reason = "unsupported_override"
-                    value = text
-                else:
-                    value = text
-            if reason is None and native is not None:
-                # Each side keeps its own declared type: never coerce one
-                # through the other to hide a type, default or value conflict.
-                if native["type"] not in _RELEASE_RECEIPT_TYPES[declared_type]:
-                    reason = "ambiguous_binding"
-                elif native["supported"] is True:
-                    receipt_default = _release_receipt_value(native["default"], native["type"])
-                    receipt_value = _release_receipt_value(
-                        native["effective_value"], native["type"])
-                    if (type(receipt_default) is not type(default) or receipt_default != default
-                            or type(receipt_value) is not type(value) or receipt_value != value):
-                        reason = "ambiguous_binding"
-            if reason is None and symbolic and (native is None or native["supported"] is not True):
-                reason = "receipt_unavailable"
-            if not producer_source and reason != "duplicate_title":
-                confirmed = (native is not None and native["supported"] is True
-                             and native["type"] in _RELEASE_RECEIPT_TYPES[declared_type]
-                             and type(_release_receipt_value(native["default"], native["type"])) is type(default)
-                             and _release_receipt_value(native["default"], native["type"]) == default
-                             and type(_release_receipt_value(native["effective_value"], native["type"])) is type(value)
-                             and _release_receipt_value(native["effective_value"], native["type"]) == value)
-                if not confirmed:
-                    reason = "foreign_unverified_source"
-            if reason is None:
-                metadata["default"] = default
-                metadata["value"] = value
-            else:
-                metadata.update(default=None, value=None, resolution={
-                    "status": "unresolved", "reason": reason, "raw_default": raw_default})
-                if reason == "duplicate_title":
-                    metadata["resolution"]["distinct_native_inputs"] = distinct
-        declared_names = frozenset(declared)
-        for raw_name, text in applied_inputs.items():
-            native_name = raw_name.split("\0", 1)[0]
-            if native_name in declared_names:
-                if "resolution" not in declared[native_name]:
-                    applied_inputs[raw_name] = declared[native_name]["value"]
-            elif unreadable or (not producer_source and (
-                    receipt_rows is None or native_name in legacy_rows
-                    or native_name in native_ambiguous)):
-                declared[raw_name] = {"type": "unknown", "default": None, "value": None,
-                                      "resolution": {"status": "unresolved",
-                                                     "reason": ("unsupported_binding" if producer_source
-                                                                else "foreign_unverified_source"),
-                                                     "raw_default": None}}
-            else:
-                declared[raw_name] = {"type": "unknown", "default": None,
-                                      "value": str(text)}
-        provenance["inputs"] = declared
-
-    legacy_defaults = None if checked else _release_legacy_strategy(cpp_text)
-    legacy_raws = legacy_defaults.pop("_raws", {}) if legacy_defaults else {}
-    legacy_overrides, ambiguous_overrides, _ = (
-        ({}, frozenset(), []) if checked else _release_legacy_receipt_rows(receipt, "overrides"))
-    unresolved = {}
-    for name, declared_type in _RELEASE_OVERRIDE_TYPES.items():
-        if checked:
-            row = override_rows.get(name)
-            if (row is None or row["type"] != declared_type
-                    or row["supported"] is not True):
-                raise ValueError("declared override missing or mistyped in receipt")
-            value = _release_scalar(row["effective_value"], declared_type)
-            if name in _RELEASE_ENUM_WORDS and value not in _RELEASE_ENUM_WORDS[name]:
-                raise ValueError("noncanonical checked strategy enum")
+    declared = {}
+    for name, row in input_rows.items():
+        declared_type = ("source" if row.get("kind") == "source"
+                         else row["type"])
+        scalar_type = ("int" if declared_type == "enum" and row["supported"]
+                       else declared_type)
+        value = _release_scalar(row["effective_value"], scalar_type)
+        # Unsupported means the setter cannot honour an override. Its
+        # getter still evaluates the default; metadata can be a placeholder.
+        default = (_release_scalar(row["default"], scalar_type)
+                   if row["supported"] else value)
+        if declared_type == "source" and not (
+                value in _RELEASE_SOURCE_SELECTORS and default in _RELEASE_SOURCE_SELECTORS):
+            raise ValueError("noncanonical checked source selector")
+        if not producer_source and row["supported"] is not True:
+            declared[name] = {"type": declared_type, "default": None, "value": None,
+                              "resolution": {"status": "unresolved",
+                                  "reason": "foreign_unverified_source",
+                                  "raw_default": row["default"]}}
+            continue
+        declared[name] = {"type": declared_type, "default": default,
+                          "value": value}
+    for name, text in applied_inputs.items():
+        # ctypes passes UTF-8 C strings: embedded NUL terminates a key.
+        # Keep the raw applied key, but use the native key for its value.
+        native_name = name.split("\0", 1)[0]
+        if native_name in declared:
+            if "resolution" not in declared[native_name]:
+                applied_inputs[name] = declared[native_name]["value"]
         else:
-            value = legacy_defaults[name]
-            if not isinstance(value, _ReleaseRefusal):
-                value = _release_scalar(value, declared_type)
-            # A later alias may be a no-op. Replay the setter order instead
-            # of collapsing aliases and losing the preceding accepted value.
-            for raw_name, raw_text in applied_overrides.items():
-                if raw_name.split("\0", 1)[0] != name:
-                    continue
-                text = raw_text.split("\0", 1)[0]
-                if declared_type == "bool":
-                    value = text in ("true", "1")
-                elif name == "close_entries_rule":
-                    value = "ANY" if text in ("ANY", "any", "1") else "FIFO"
-                elif name in _RELEASE_ENUM_WORDS:
-                    prefix = ("strategy.commission." if name == "commission_type"
-                              else "strategy.")
-                    for index, word in enumerate(_RELEASE_ENUM_WORDS[name]):
-                        if text in (word, prefix + word, str(index)):
-                            value = word
-                            break
-                else:
-                    converted = _release_legacy_number(text, declared_type)
-                    ignored = (converted < 0 if declared_type == "int"
-                               else math.isnan(converted))
-                    if not ignored:
-                        value = _release_domain(_release_scalar(converted, declared_type))
-            native_override = legacy_overrides.get(name)
-            if not isinstance(value, _ReleaseRefusal) and (
-                    name in ambiguous_overrides or (
-                        native_override is not None and native_override["supported"] is True
-                        and (native_override["type"] != declared_type
-                             or type(_release_receipt_value(native_override["effective_value"],
-                                                            declared_type)) is not type(value)
-                             or _release_receipt_value(native_override["effective_value"],
-                                                       declared_type) != value))):
-                # The native receipt disagrees: no strategy() value is certified.
-                value = _ReleaseRefusal("ambiguous_binding", legacy_raws.get(name))
-            if not producer_source:
-                confirmed = (not isinstance(value, _ReleaseRefusal)
-                             and native_override is not None and native_override["supported"] is True
-                             and native_override["type"] == declared_type
-                             and type(_release_receipt_value(native_override["effective_value"],
-                                                            declared_type)) is type(value)
-                             and _release_receipt_value(native_override["effective_value"],
-                                                       declared_type) == value)
-                if not confirmed:
-                    value = _ReleaseRefusal("foreign_unverified_source", legacy_raws.get(name))
-            if isinstance(value, _ReleaseRefusal):
-                # Applied overrides keep their wire strings; no value is guessed.
-                provenance["strategy"][name] = None
-                unresolved[name] = {"status": "unresolved", "reason": value.reason,
-                                    "raw_default": value.raw}
-                continue
+            declared[name] = {"type": "unknown", "default": None,
+                              "value": str(text)}
+    provenance["inputs"] = declared
+
+    for name, declared_type in _RELEASE_OVERRIDE_TYPES.items():
+        row = override_rows.get(name)
+        if (row is None or row["type"] != declared_type
+                or row["supported"] is not True):
+            raise ValueError("declared override missing or mistyped in receipt")
+        value = _release_scalar(row["effective_value"], declared_type)
+        if name in _RELEASE_ENUM_WORDS and value not in _RELEASE_ENUM_WORDS[name]:
+            raise ValueError("noncanonical checked strategy enum")
         provenance["strategy"][name] = value
         for raw_name in applied_overrides:
             if raw_name.split("\0", 1)[0] == name:
                 applied_overrides[raw_name] = value
-    if unresolved:
-        provenance["strategy_resolution"] = unresolved
     return provenance
 
 
@@ -2320,7 +893,7 @@ def failure_line(text, code=None, code_args=None) -> str:
     doc = {"engine": "pineforge", "error": _cut_utf8(full, ERROR_TEXT_MAX)}
     mirrors = ("reason", "high_water_bytes", "arena_bytes") if code == "report_sink_failed" else ()
     if code is not None:
-        doc["code"] = code
+        doc["code"] = _noted_code(code)
         doc["args"] = {
             (_no_surrogates(name) if isinstance(name, str) else name):
             (_cut_utf8(_no_surrogates(value), ERROR_ARG_TEXT_MAX)
@@ -2392,23 +965,164 @@ def _engine_args(raw) -> dict:
     return doc
 
 
-def _engine_warnings(raw) -> list:
-    """Read warning objects, preserving future codes and their argument objects."""
-    try:
-        doc = json.loads(raw.decode("utf-8") if isinstance(raw, bytes) else raw)
-        if not isinstance(doc, list):
-            return []
-        warnings = [
-            {"args": item["args"], "code": item["code"]}
-            for item in doc
-            if isinstance(item, dict) and isinstance(item.get("code"), str)
-            and isinstance(item.get("args"), dict)
-        ]
+class _WarningText:
+    """Read warning objects from pieces of their text, one value at a time.
+
+    Future codes and their argument objects stay as they are. The items of a
+    list among the arguments go to a column, each as the report writes it, so
+    such a list is never held as a whole. `new_column` gets the number of the
+    list, counted from 0.
+    """
+
+    def __init__(self, new_column):
+        import codecs
+        self.new_column, self.lists = new_column, 0
+        self.decode = codecs.getincrementaldecoder("utf-8")().decode
+        self.scan = json.JSONDecoder().raw_decode
         # Non-finite numbers or excessive nesting must not break report encoding.
-        json.dumps(warnings, allow_nan=False)
-    except (TypeError, ValueError, AttributeError, RecursionError):
+        self.encode = json.JSONEncoder(separators=(",", ":"), allow_nan=False).encode
+        self.text, self.at, self.ended = "", 0, False
+        self.warnings = []
+        self.reader = self._read()
+
+    def take(self, piece):
+        """Read on with the next piece of the text; None stands for its end."""
+        self.text = self.text[self.at:] + self.decode(piece or b"", piece is None)
+        self.at, self.ended = 0, piece is None
+        next(self.reader, None)
+
+    # In the readers below a bare `yield` waits for the next piece.
+
+    def _next(self):
+        """The first character after any space, not taken yet; "" at the end."""
+        while True:
+            while self.at < len(self.text) and self.text[self.at] in " \t\r\n":
+                self.at += 1
+            if self.at < len(self.text) or self.ended:
+                return self.text[self.at:self.at + 1]
+            yield
+
+    def _expect(self, sign):
+        if (yield from self._next()) != sign:
+            raise ValueError("the text of the run's warnings is not as expected")
+        self.at += 1
+
+    def _value(self):
+        """Take one whole value."""
+        yield from self._next()
+        enough = 0
+        while True:
+            if self.ended or len(self.text) - self.at >= enough:
+                try:
+                    value, end = self.scan(self.text, self.at)
+                except ValueError:
+                    if self.ended:
+                        raise
+                    # Cut by the end of a piece: try again with twice the text.
+                    enough = 2 * (len(self.text) - self.at)
+                else:
+                    # A number can go on in the next piece: "1", "1.", "1e-".
+                    if self.ended or len(self.text) - end > 2:
+                        self.at = end
+                        return value
+            yield
+
+    def _each(self, signs, read):
+        """Take the items between two brackets; `read` takes one of them."""
+        yield from self._expect(signs[0])
+        if (yield from self._next()) != signs[1]:
+            yield from read()
+            while (yield from self._next()) == ",":
+                self.at += 1
+                yield from read()
+        yield from self._expect(signs[1])
+
+    def _object(self, read):
+        """Take an object; `read(name)` takes the value of one name."""
+        def member():
+            if (yield from self._next()) != '"':
+                raise ValueError("a name is missing in the text of the run's warnings")
+            name = yield from self._value()
+            yield from self._expect(":")
+            yield from read(name)
+
+        yield from self._each("{}", member)
+
+    def _read(self):
+        yield from self._each("[]", self._warning)
+        yield from self._expect("")
+
+    def _warning(self):
+        if (yield from self._next()) != "{":
+            yield from self._value()  # not a warning
+            return
+        found = {}
+
+        def member(name):
+            if name == "args" and (yield from self._next()) == "{":
+                found[name] = args = {}
+                yield from self._object(lambda name: self._argument(args, name))
+            else:
+                found[name] = yield from self._value()
+
+        yield from self._object(member)
+        if isinstance(found.get("code"), str) and isinstance(found.get("args"), dict):
+            self.warnings.append({"args": found["args"], "code": found["code"]})
+
+    def _argument(self, args, name):
+        if (yield from self._next()) != "[":
+            args[name] = yield from self._value()
+            self.encode(args[name])
+            return
+        args[name] = []
+
+        def item():
+            text = self.encode((yield from self._value()))
+            if not args[name]:
+                args[name] = self.new_column(self.lists)
+                self.lists += 1
+            args[name].append_ascii(text.encode("ascii"))
+
+        yield from self._each("[]", item)
+
+
+# int (*write)(void *context, const char *text, uint64_t size)
+_WriteWarningsFn = ctypes.CFUNCTYPE(
+    ctypes.c_int, ctypes.c_void_p, ctypes.c_void_p, ctypes.c_uint64)
+
+
+def _read_warnings(lib, state, new_column) -> list:
+    """The run's warnings, read piece by piece where the library hands them out so."""
+    write = getattr(lib, "strategy_write_run_warnings_v1", None)
+    text, fault = _WarningText(new_column), None
+
+    @_WriteWarningsFn
+    def take(context, piece, size):
+        nonlocal fault
+        try:
+            text.take(ctypes.string_at(piece, size))
+        except BaseException as error:  # may not pass through the engine
+            fault = error
+            return 1
+        return 0
+
+    status = -1 if write is None else write(state, take, None)
+    if fault is not None:
+        raise fault
+    if status != 0:
+        # An older library, or the engine can't read its own file any more.
+        text = _WarningText(new_column)
+        text.take(lib.strategy_get_run_warnings(state))
+    text.take(None)
+    return text.warnings
+
+
+def _engine_warnings(lib, state, new_column) -> list:
+    """The run's warnings, or none when their text can't be read."""
+    try:
+        return _read_warnings(lib, state, new_column)
+    except (TypeError, ValueError, RecursionError):
         return []
-    return warnings
 
 
 def engine_failure_code(lib, strat):
@@ -2656,19 +1370,88 @@ def _bar_bulk_layout_matches() -> bool:
     )
 
 
-def _read_bar_bytes(csv_path: Path) -> bytes:
-    try:
-        with csv_path.open("rb", buffering=0) as source:
-            pieces = []
-            while True:
-                piece = source.read(64 * 1024)
-                if not piece:
-                    break
-                pieces.append(piece)
-    except OSError as error:
-        raise _bars_unreadable(
-            f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
-    return b"".join(pieces)
+class _CsvFile(io.RawIOBase):
+    """An open CSV file, read in pieces and never kept as a whole.
+
+    count() reads a file once ahead, so its array gets the right size at once.
+    A pipe can be read only once: its row count stays 0 and its array grows.
+    """
+
+    def __init__(self, file, sha256=None):
+        self.file, self.sha256 = file, sha256
+        self.again = file.seekable()
+        self.first = True
+        self.size = self.rows = 0
+        self.last = b""
+
+    def readable(self):
+        return True
+
+    def readinto(self, buffer):
+        # Fill the buffer, so a pipe is decoded in the same steps as a file.
+        view, used = memoryview(buffer), 0
+        while used < len(view) and (got := self.file.readinto(view[used:])):
+            used += got
+        if self.first:
+            self.size += used
+            if self.sha256 is not None:
+                self.sha256.update(view[:used])
+        return used
+
+    def count(self):
+        """Count the rows behind the header: the lines that are not blank. Line
+        ends between quotes make the count too high, never too low."""
+        if not self.again:
+            return
+        lines, self.last = 0, b"\n"
+        while piece := self.read(_CSV_PIECE):
+            found = piece.splitlines()
+            lines += len(found) - found.count(b"")
+            if found[0] and self.last not in b"\r\n":
+                lines -= 1  # the rest of a line counted with the piece before
+            self.last = piece[-1:]
+        self.rows, self.first = max(lines - 1, 0), False
+
+    def text(self, encoding):
+        if self.again:
+            self.file.seek(0)
+        return io.TextIOWrapper(io.BufferedReader(self), newline="", encoding=encoding)
+
+
+class _Records:
+    """The one array a reader fills. It starts with room for the rows counted
+    ahead; a pipe's array grows with its rows."""
+
+    def __init__(self, kind, room):
+        self.kind, self.size, self.count = kind, ctypes.sizeof(kind), 0
+        self.data = bytearray(room * self.size)
+
+    def add(self, data):
+        at = self.count * self.size
+        self.data[at:at + len(data)] = data
+        self.count += len(data) // self.size
+
+    def array(self):
+        """A ctypes view of the records, not a copy."""
+        del self.data[self.count * self.size:]
+        return (self.kind * self.count).from_buffer(self.data)
+
+
+def _canonical_lines(source):
+    """Each canonical line from here on, up to the first text that is none."""
+    text = b""
+    # A line that goes on for 1 MiB is not one.
+    while len(text) < 16 * _CSV_PIECE and (piece := source.read(_CSV_PIECE)):
+        text += piece
+        used = 0
+        for match in _BAR_CANONICAL_LINE.finditer(text):
+            if match.start() != used:
+                return
+            used = match.end()
+            yield match
+        text = text[used:]
+        if b"\n" in text:
+            return
 
 
 def _pack_bar_bulk_slab(matches):
@@ -2690,31 +1473,29 @@ def _pack_bar_bulk_slab(matches):
     return struct.pack("<" + "5dq" * len(matches), *chain.from_iterable(rows))
 
 
-def _load_bars_bulk(raw: bytes):
-    if not _bar_bulk_layout_matches() or not raw.startswith(_BAR_HEADER):
-        return None
+def _load_bars_bulk(source: _CsvFile):
     # The line grammar requires LF. Decline a partial final line before
-    # converting any earlier slabs that DictReader would have to replay.
-    if not raw.endswith(b"\n"):
+    # converting any earlier slabs that DictReader would have to replay, and
+    # a pipe, which can't be replayed.
+    if not _bar_bulk_layout_matches() or source.last != b"\n":
         return None
-    body = raw[len(_BAR_HEADER):]
-    packed = bytearray()
+    source.file.seek(0)
+    if source.read(len(_BAR_HEADER)) != _BAR_HEADER:
+        return None
+    body = range(len(_BAR_HEADER), source.size)
+    rows = _Records(BarC, source.rows)
     hasher = _new_source_feed_hasher()
-    count = 0
     batch = []
     cursor = 0
-    for match in _BAR_CANONICAL_LINE.finditer(body):
-        if match.start() != cursor:
-            return None
+    for match in _canonical_lines(source):
         batch.append(match.groups())
-        cursor = match.end()
+        cursor += match.end() - match.start()
         if len(batch) == _BAR_BULK_SLAB_ROWS:
             slab = _pack_bar_bulk_slab(batch)
             if slab is None:
                 return None
-            packed.extend(slab)
+            rows.add(slab)
             hasher.update(slab)
-            count += len(batch)
             batch.clear()
     if cursor != len(body):
         return None
@@ -2722,11 +1503,9 @@ def _load_bars_bulk(raw: bytes):
         slab = _pack_bar_bulk_slab(batch)
         if slab is None:
             return None
-        packed.extend(slab)
+        rows.add(slab)
         hasher.update(slab)
-        count += len(batch)
-    bars = (BarC * count).from_buffer_copy(packed)
-    return bars, count, hasher.hexdigest()
+    return rows.array(), rows.count, hasher.hexdigest()
 
 
 def _aux_timestamp(cell: str) -> int:
@@ -2739,65 +1518,131 @@ def _aux_timestamp(cell: str) -> int:
     return stamp
 
 
-def _load_bars_legacy(csv_path: Path, raw: bytes | None = None, *, auxiliary=False):
-    """The original DictReader path, optionally replayed from retained bytes."""
+_BAR_NAMES = ("open", "high", "low", "close", "volume", "timestamp", "time_close")
+_TIME_DATE = re.compile(r"[0-9]{4}-[0-9]{2}-[0-9]{2}")
+_TIME_OF_DATE = re.compile(r"T([0-9]{2}):([0-9]{2}):([0-9]{2})(?:Z|([+-])([0-9]{2}):([0-9]{2}))")
+
+
+class _BadTime(ValueError):
+    """A cell of a `time` column that gives no open time; the text says why."""
+
+
+def _time_reader(whole):
+    """What gives the open time, in milliseconds, of a cell of a `time` column: whole seconds,
+    read by `whole`, or a date with a time and an offset such as 2024-01-02T09:30:00-05:00.
+    The first row says which of the two the column holds."""
+    dated = None
+
+    def read(cell):
+        nonlocal dated
+        text = (cell or "").strip(" \t\r\n\v\f")
+        date = _TIME_DATE.match(text) is not None
+        if date and len(text) == 10:
+            raise _BadTime("time is a date without a time, which does not say when the bar "
+                           "opened; export the file with UNIX timestamp")
+        if dated is not None and dated != date:
+            raise _BadTime("time is not a date with a time and an offset, as in the first row"
+                           if dated else "time is not whole seconds, as in the first row")
+        dated = date
+        if not date:
+            seconds = whole(text)
+            if abs(seconds) >= 10**11:  # twelve digits or more are no seconds
+                raise _BadTime("a column named time holds seconds; "
+                               "milliseconds belong in a column named timestamp")
+            return seconds * 1000
+        match = _TIME_OF_DATE.fullmatch(text, 10)
+        if match:
+            hours, minutes = int(match[5] or 0), int(match[6] or 0)
+            if hours <= 23 and minutes <= 59:
+                with suppress(ValueError):  # there is no such day or hour
+                    at = datetime(int(text[:4]), int(text[5:7]), int(text[8:10]),
+                                  int(match[1]), int(match[2]), int(match[3]), tzinfo=timezone.utc)
+                    ahead = (hours * 60 + minutes) * 60
+                    return (int(at.timestamp()) - (-ahead if match[4] == "-" else ahead)) * 1000
+        raise _BadTime("time is not a date with a time and an offset, "
+                       "such as 2024-01-02T09:30:00-05:00")
+
+    return read
+
+
+def _price_columns(header, whole):
+    """How the rows of a price file are read: the header's own spelling for each of our names,
+    and what gives the open time of a cell in milliseconds.
+
+    A file with `timestamp`, and one with neither, is read by our names and its open time by
+    `whole`. One with `time` and no `timestamp` is TradingView's: `time` is the open time of
+    each bar. Its other names count in any capitals; the name as we write it goes before other
+    spellings, and of equals the last counts."""
+    columns = {name: name for name in _BAR_NAMES}
+    if "timestamp" not in header:
+        # TradingView's file may begin with a byte-order mark.
+        spelt = [(own if at else own.removeprefix("\ufeff"), own) for at, own in enumerate(header)]
+        exact = dict(spelt)
+        if "time" in exact:
+            loose = {title.lower(): own for title, own in spelt}
+            for name in _BAR_NAMES:
+                columns[name] = exact.get(name, loose.get(name, name))
+            columns["timestamp"] = exact["time"]
+            return columns, _time_reader(whole)
+    return columns, whole
+
+
+def _load_bars_legacy(csv_path: Path, source: _CsvFile, *, auxiliary=False):
+    """The original DictReader path; each row goes straight into the one array."""
     option = "--aux-security-feed" if auxiliary else "--ohlcv"
     encoding = "utf-8-sig" if auxiliary else "utf-8"
     timestamp = _aux_timestamp if auxiliary else int
-    rows: list[tuple[float, float, float, float, float, int]] = []
+    rows = _Records(BarC, source.rows)
     feed_hasher = _new_source_feed_hasher()
-    source = None
     try:
-        source = (
-            io.TextIOWrapper(io.BytesIO(raw), newline="", encoding=encoding)
-            if raw is not None else csv_path.open(newline="", encoding=encoding)
-        )
-        with source as f:
+        with source.text(encoding) as f:
             reader = csv.DictReader(f)
+            columns, opened = _price_columns(reader.fieldnames or [], timestamp)
             for row in reader:
                 try:
                     parsed = (
-                        float(row["open"]),
-                        float(row["high"]),
-                        float(row["low"]),
-                        float(row["close"]),
-                        float(row["volume"]),
-                        timestamp(row["timestamp"]),
+                        float(row[columns["open"]]),
+                        float(row[columns["high"]]),
+                        float(row[columns["low"]]),
+                        float(row[columns["close"]]),
+                        float((row.get(columns["volume"]) or "").strip() or "nan"),
+                        opened(row[columns["timestamp"]]),
                     )
                 except KeyError as e:
                     raise _bars_unreadable(
                         f"{option}: {csv_path}: no column {e.args[0]}", "columns") from None
+                except _BadTime as e:
+                    raise _bars_unreadable(
+                        f"{option}: {csv_path} line {reader.line_num}: {e}", "value") from None
                 except (TypeError, ValueError):
                     raise _bars_unreadable(
                         f"{option}: {csv_path} line {reader.line_num}: not a number",
                         "value") from None
                 _update_source_feed_hash(feed_hasher, parsed)
-                rows.append(parsed)
+                rows.add(_BAR_ROW.pack(*parsed))
     except OSError as e:
         raise _bars_unreadable(f"{option}: {csv_path}: {e.strerror or e}", "io") from None
     except (UnicodeDecodeError, csv.Error) as e:
         raise _bars_unreadable(f"{option}: {csv_path}: not a UTF-8 CSV ({e})", "value") from None
-    n = len(rows)
-    bars = (BarC * n)()
-    for i, (o, h, l, c, v, ts) in enumerate(rows):
-        bars[i].open      = o
-        bars[i].high      = h
-        bars[i].low       = l
-        bars[i].close     = c
-        bars[i].volume    = v
-        bars[i].timestamp = ts
-    return bars, n, feed_hasher.hexdigest()
+    finally:
+        # A refusal still takes the rest of a pipe, so its writer can finish.
+        while not source.again and source.file.read(_CSV_PIECE):
+            pass
+    return rows.array(), rows.count, feed_hasher.hexdigest()
 
 
-def load_bars(csv_path: Path) -> tuple[ctypes.Array, int, str]:
-    """Load the source tape once and return bars, count, and canonical hash.
-    Canonical ASCII tapes use the bounded packed path; every other tape is
-    replayed through the unchanged DictReader/conversion contract."""
-    raw = _read_bar_bytes(csv_path)
-    bulk = _load_bars_bulk(raw)
-    if bulk is not None:
-        return bulk
-    return _load_bars_legacy(csv_path, raw)
+def load_bars(csv_path: Path, so_path: Path | None = None) -> tuple[ctypes.Array, int, str]:
+    """Load the source tape and return bars, count, and canonical hash. The library
+    at so_path reads it. What it leaves goes the bounded packed path if it is canonical
+    ASCII, else it is replayed through the unchanged DictReader/conversion contract."""
+    try:
+        with csv_path.open("rb", buffering=0) as file:
+            # The library is only asked for its reader here. What is wrong with it is
+            # said when the run loads it.
+            return _read_csv_file(csv_path, file, _reading_library(so_path))[1]
+    except OSError as error:
+        raise _bars_unreadable(
+            f"--ohlcv: {csv_path}: {error.strerror or error}", "io") from None
 
 
 class _MappedBars(dict):
@@ -2815,7 +1660,8 @@ class _MappedBars(dict):
     def close(self):
         self["bars"] = self["close_ms"] = None
         for mm in reversed(self.maps):
-            mm.close()
+            with suppress(BufferError):  # a failure on its way out still holds the rows
+                mm.close()
         self.maps.clear()
 
     def __enter__(self):
@@ -2862,7 +1708,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
     """One bounded pass: canonical identity, optional digests, row checks/order.
 
     memoryview slices go straight to hashlib; no bytes/list/ctypes copy of the
-    tape is made. The bar-aligned chunks stay below 1 MiB. Feed identity
+    whole tape is made. The bar-aligned chunks stay below 128 KiB. Feed identity
     interleaves the exact bar and close bytes, including volume NaN signs.
     """
     import pf_bars
@@ -2874,7 +1720,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
     # Feeds retain CSV precedence: every first-pass value/range check precedes
     # the first order/close defect, without retaining rows or rescanning them.
     pending = None
-    chunk_size = pf_bars.BUFFER_SIZE // pf_bars.BAR_RECORD.size * pf_bars.BAR_RECORD.size
+    chunk_size = pf_bars.BUFFER_SIZE // 8 // pf_bars.BAR_RECORD.size * pf_bars.BAR_RECORD.size
     with memoryview(mm) as view, ExitStack() as views:
         closes = views.enter_context(memoryview(close_map)) if feed else None
         for start in range(0, len(view), chunk_size):
@@ -2887,7 +1733,7 @@ def _scan_bar_maps(mm, close_map, *, feed, verify_bin):
                 elif close_hash is not None:
                     with closes[start // 48 * 8:end // 48 * 8] as close_chunk:
                         close_hash.update(close_chunk)
-                for offset in range(start, end, pf_bars.BAR_RECORD.size):
+                for offset in range(start, end, 48) if feed else _bars_to_check(chunk, start, end, previous):
                     o, h, l, c, volume, timestamp = pf_bars.BAR_RECORD.unpack_from(view, offset)
                     if (not all(math.isfinite(x) for x in (o, h, l, c))
                             or volume < 0 or math.isinf(volume)):
@@ -3017,6 +1863,10 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
     if hasattr(lib, "strategy_get_run_warnings"):
         lib.strategy_get_run_warnings.argtypes = [ctypes.c_void_p]
         lib.strategy_get_run_warnings.restype = ctypes.c_char_p
+    if hasattr(lib, "strategy_write_run_warnings_v1"):
+        lib.strategy_write_run_warnings_v1.argtypes = [
+            ctypes.c_void_p, _WriteWarningsFn, ctypes.c_void_p]
+        lib.strategy_write_run_warnings_v1.restype = ctypes.c_int
     if hasattr(lib, "strategy_last_run_status"):
         lib.strategy_last_run_status.argtypes = [ctypes.c_void_p]
         lib.strategy_last_run_status.restype = ctypes.c_int
@@ -3056,6 +1906,12 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
             ctypes.c_void_p, ctypes.POINTER(ctypes.c_double),
             ctypes.POINTER(ctypes.c_double), ctypes.c_int]
         lib.strategy_set_syminfo_tick_table.restype = ctypes.c_int
+    # The rates between two currencies (syminfo.currency_rates): from, to, times, rates, count.
+    if hasattr(lib, "strategy_set_currency_rate_series"):
+        lib.strategy_set_currency_rate_series.argtypes = [
+            ctypes.c_void_p, ctypes.c_char_p, ctypes.c_char_p,
+            ctypes.POINTER(ctypes.c_int64), ctypes.POINTER(ctypes.c_double), ctypes.c_int64]
+        lib.strategy_set_currency_rate_series.restype = ctypes.c_int
     for _n in ("strategy_set_syminfo_timezone", "strategy_set_syminfo_session",
                "strategy_set_syminfo_type"):
         if hasattr(lib, _n):
@@ -3076,10 +1932,12 @@ def load_strategy(so_path: Path) -> ctypes.CDLL:
         lib.strategy_set_syminfo_metadata.argtypes = [
             ctypes.c_void_p, ctypes.c_char_p, ctypes.c_double]
         lib.strategy_set_syminfo_metadata.restype = None
-    if hasattr(lib, "strategy_set_aux_security_feed"):
-        lib.strategy_set_aux_security_feed.argtypes = [
-            ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
-        lib.strategy_set_aux_security_feed.restype = ctypes.c_int
+    for name in ("strategy_set_aux_security_feed", "strategy_set_aux_security_feed_borrowed_v1"):
+        if hasattr(lib, name):
+            setter = getattr(lib, name)
+            setter.argtypes = [
+                ctypes.c_void_p, ctypes.POINTER(BarC), ctypes.c_int, ctypes.c_char_p]
+            setter.restype = ctypes.c_int
     # Optional request feeds. install_symbol_feeds checks just the exports
     # needed by the index. The chart's own bars are always copied.
     if hasattr(lib, "strategy_set_native_security_feed"):
@@ -3165,7 +2023,7 @@ def apply_ledger_cache_policy(lib, state, capacity_bytes: int | None = None) -> 
 def _apply_memory_limit(lib, state, args):
     limit = getattr(args, "memory_limit", None)
     if limit is not None:
-        _send_cache_policy(lib, state, 32, limit, "memory limit")
+        args.memory_limit = _limit_stores(lib, state, limit)  # the next handle takes this one at once
 
 
 def _send_cache_policy(lib, state, kind, capacity_bytes, label):
@@ -3219,8 +2077,8 @@ def default_scratch_manifest(bars: int | None) -> ScratchTablesC:
         roots = 2 * bars
     return ScratchTablesC(
         ctypes.sizeof(ScratchTablesC), 1, 1, 0,  # bounded_memory
-        0, 0,  # q is removed; retain its ABI fields with zero capacity
-        262144, 25165824, 32768, 4227072, 65536, 4194304, 27, 6912, roots)
+        # The other tables are removed; retain their ABI fields with zero capacity.
+        0, 0, 0, 0, 0, 0, 0, 0, 0, 0, roots)
 
 
 def apply_scratch_tables(lib, state, manifest: ScratchTablesC,
@@ -3510,6 +2368,88 @@ def _parse_variable_tick_size(raw):
     return thresholds, ticks, " ".join(tokens)
 
 
+def _parse_currency_rates(raw):
+    """Read syminfo.currency_rates, the rates between two currencies: a list of
+    {"from": "EUR", "to": "JPY", "times": [unix ms, ...], "rates": [number, ...]},
+    where a rate says what one unit of `from` is worth in `to` from its time on.
+    Returns (from, to, times, rates) for each pair. Any other form is SyminfoError
+    syminfo_unreadable{reason: value_type}. runner/currency_rates.hpp reads the same."""
+    refused = SyminfoError(
+        'syminfo.currency_rates must be a list of pairs, each {"from": "EUR", "to": "JPY", '
+        '"times": [unix ms, ...], "rates": [number, ...]} with one rate for each time',
+        "syminfo_unreadable", {"reason": "value_type"})
+    if not isinstance(raw, list):
+        raise refused
+    pairs = []
+    for row in raw:
+        if not isinstance(row, dict):
+            raise refused
+        one, other, times, rates = (row.get(key) for key in ("from", "to", "times", "rates"))
+        if not (isinstance(one, str) and isinstance(other, str)
+                and isinstance(times, list) and isinstance(rates, list)
+                and len(times) == len(rates)
+                and all(type(ms) is int and -2**63 <= ms < 2**63 for ms in times)
+                and all(type(rate) in (int, float) and abs(rate) <= sys.float_info.max
+                        for rate in rates)):
+            raise refused
+        pairs.append((one, other, times, [float(rate) for rate in rates]))
+    return pairs
+
+
+def _currency_rates_record(one, other, times, rates):
+    """What applied_runtime records of one pair: its numbers by their hash, made as
+    scripts/run_strategy.py makes the one of the account's rates."""
+    digest = hashlib.sha256(b"pineforge:account-currency-fx:i64-f64-le:v1\0")
+    digest.update(struct.pack("<" + "qd" * len(times), *chain.from_iterable(zip(times, rates))))
+    return {"from": one, "to": other, "points": len(times),
+            "effective_values_sha256": digest.hexdigest()}
+
+
+class _SyminfoRecord(dict):
+    """apply_syminfo's record of what it set, which also remembers whether the file names the
+    price step (a mintick, a tick table, or a pricescale with its minmove)."""
+    names_price_step = False
+
+
+# The texts and numbers of the chart's record that apply_syminfo checks one by one.
+_SYMINFO_CHECKED = frozenset((
+    "qty_step", "mincontract", "series_origin_ms", "variable_tick_size", "country",
+    "session_kind", "regular_hours", "extended_hours", "tickerid", "pro_name", "mintick",
+    "pointvalue", "timezone", "session"))
+
+
+def _other_fields(record, checked):
+    """Every other text and number of a symbol's record, in the record's own order: the engine
+    knows which of them it works with, and a script reads all of them by name. An empty text, a
+    number that is not finite and a text that C cannot hold set nothing."""
+    for key, value in record.items():
+        if key in checked or isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            continue
+        try:
+            value = value if isinstance(value, str) else float(value)
+            written = f"{key}{value}".encode()
+        except (OverflowError, UnicodeEncodeError):  # an int beyond binary64, half a character
+            continue
+        if key and value != "" and b"\0" not in written and (
+                isinstance(value, str) or math.isfinite(value)):
+            yield key, value
+
+
+# The symbol in a ticker ID with data settings: ={"session":"extended","symbol":"X:ABC"}.
+_ID_SYMBOL = re.compile(r'"symbol"[ \t\r\n]*:[ \t\r\n]*("(?:[^"\\]|\\.)*")', re.S)
+
+
+def _ticker_of(tickerid):
+    """The ticker in an ID: what stands behind the first colon of its symbol, or the whole
+    symbol without one. The engine has the same rule in pineforge/source/pine_ticker_id.hpp."""
+    symbol = tickerid
+    held = _ID_SYMBOL.search(tickerid) if tickerid.startswith("={") else None
+    if held:
+        with suppress(ValueError):  # a symbol that cannot be read is none
+            symbol = json.loads(held[1], strict=False).encode().decode()
+    return symbol[symbol.find(":") + 1:]
+
+
 # This file is vendored: pineforge-release copies it from the pineforge-engine
 # tag at every release. Keep the lot-grid handling (qty_step/mincontract) identical in
 # both repos, or a sync drops it.
@@ -3539,10 +2479,18 @@ def apply_syminfo(lib, strat, syminfo_path):
     other setter and recorded as variable_tick_size; a malformed one, and a
     table the engine refuses, is symbol_metadata_rejected{field:
     price_tick_table}.
-    The catalog sets country, session_kind, tickerid and pro_name through the string setter.
+    currency_rates lists the rates between two currencies (_parse_currency_rates).
+    Absent/null applies nothing. Each pair is installed through
+    strategy_set_currency_rate_series; another form, and a pair that the engine
+    refuses, is syminfo_unreadable{reason: value_type}.
+    country, session_kind, regular_hours, extended_hours, tickerid and pro_name must be
+    text and go through the string setter. So does every other text of the record, and
+    every other number goes through the metadata setter (_other_fields). A record without
+    a ticker names it in its tickerid (_ticker_of).
     The runner sends numeric syminfo_metadata in order and optional overrides
-    in _pineforge_runner_syminfo (runner-syminfo/v1). PINEFORGE_STRICT_METADATA
-    makes missing optional exports errors instead of warnings.
+    in _pineforge_runner_syminfo (runner-syminfo/v1), which win over the same fields of
+    the record. PINEFORGE_STRICT_METADATA makes missing optional exports errors instead
+    of warnings.
     Return the applied_runtime["syminfo"] record, or {} if nothing was set."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
@@ -3569,7 +2517,9 @@ def apply_syminfo(lib, strat, syminfo_path):
     if not isinstance(si, dict):
         raise unreadable(f"--syminfo: {syminfo_path}: the syminfo is not a JSON object",
                          "not_object")
-    applied = {}
+    applied = _SyminfoRecord()
+    applied.names_price_step = ("mintick" in si or si.get("variable_tick_size") is not None
+                                or {"pricescale", "minmove"} <= si.keys())
     calls = []
     lot_values = {}
     for key in ("qty_step", "mincontract"):
@@ -3624,7 +2574,8 @@ def apply_syminfo(lib, strat, syminfo_path):
     runner = si.get("_pineforge_runner_syminfo")
     optional_missing = []
     optional_missing_exports = []
-    for key in ("country", "session_kind", "tickerid", "pro_name"):
+    for key in ("country", "session_kind", "regular_hours", "extended_hours",
+                "tickerid", "pro_name"):
         value = si.get(key)
         if value is None or (key != "session_kind" and not value):
             continue
@@ -3634,6 +2585,20 @@ def apply_syminfo(lib, strat, syminfo_path):
             raise unreadable("syminfo.session_kind must be regular or extended", "value_type")
         calls.append((setter("strategy_set_syminfo_string", key), key.encode(), value.encode()))
         applied[key] = value
+    for key, value in _other_fields(si, _SYMINFO_CHECKED):
+        text = isinstance(value, str)
+        name = "strategy_set_syminfo_string" if text else "strategy_set_syminfo_metadata"
+        if hasattr(lib, name):
+            calls.append((getattr(lib, name), key.encode(), value.encode() if text else value))
+            applied[key] = value
+        else:
+            optional_missing.append(key)
+            optional_missing_exports.append(name)
+    # A record without a ticker names it in its ID.
+    ticker = "" if isinstance(applied.get("ticker"), str) else _ticker_of(applied.get("tickerid", ""))
+    if ticker:
+        calls.append((setter("strategy_set_syminfo_string", "ticker"), b"ticker", ticker.encode()))
+        applied["ticker"] = ticker
     if isinstance(runner, dict):
         sys.stderr.write("pineforge: runner syminfo protocol=1\n")
         sys.stderr.flush()
@@ -3642,6 +2607,7 @@ def apply_syminfo(lib, strat, syminfo_path):
             if hasattr(lib, "strategy_set_syminfo_type"):
                 with suppress(UnicodeEncodeError):
                     calls.append((lib.strategy_set_syminfo_type, str(member).encode()))
+                    applied["type"] = str(member)
             else:
                 optional_missing.append("type")
                 optional_missing_exports.append("strategy_set_syminfo_type")
@@ -3654,8 +2620,7 @@ def apply_syminfo(lib, strat, syminfo_path):
                     with suppress(UnicodeEncodeError):
                         calls.append((lib.strategy_set_syminfo_string,
                                       key.encode(), str(member).encode()))
-                        if key in ("country", "session_kind"):
-                            applied[key] = str(member)
+                        applied[key] = str(member)
                 else:
                     optional_missing.append(str(key))
                     optional_missing_exports.append("strategy_set_syminfo_string")
@@ -3678,6 +2643,12 @@ def apply_syminfo(lib, strat, syminfo_path):
             submitted.append([key, number if math.isfinite(number) else str(number)])
         if submitted:
             applied["syminfo_metadata"] = submitted
+    rate_pairs = []
+    if si.get("currency_rates") is not None:
+        rate_pairs = _parse_currency_rates(si["currency_rates"])
+    if rate_pairs:
+        install_rates = setter("strategy_set_currency_rate_series", "currency_rates")
+        applied["currency_rates"] = [_currency_rates_record(*pair) for pair in rate_pairs]
     for key, name, present, convert, kind in (
             ("mintick", "strategy_set_syminfo_mintick", "mintick" in si, float, "a number"),
             ("pointvalue", "strategy_set_syminfo_pointvalue", "pointvalue" in si, float,
@@ -3715,13 +2686,20 @@ def apply_syminfo(lib, strat, syminfo_path):
         sys.stderr.flush()
     for call in calls:
         status = call[0](strat, *call[1:])
-        if status and call[1] == b"session_kind":
-            raise SyminfoError("the engine refused syminfo.session_kind",
+        if status and call[1] in (b"session_kind", b"regular_hours", b"extended_hours"):
+            raise SyminfoError(f"the engine refused syminfo.{call[1].decode()}",
                                "symbol_metadata_rejected", {"field": "session"})
     for key, install, args in date_calls:
         if install(strat, *args):
             raise SyminfoError(f"the engine refused syminfo.{key} date {args[0]}",
                                "symbol_metadata_rejected", {"field": key})
+    for one, other, times, rates in rate_pairs:
+        count = len(times)
+        if install_rates(strat, one.encode("utf-8", "replace"), other.encode("utf-8", "replace"),
+                         (ctypes.c_int64 * count)(*times), (ctypes.c_double * count)(*rates), count):
+            raise unreadable(
+                f"the engine refused syminfo.currency_rates from {one} to {other}: a pair has "
+                "two different currency codes, rising times and positive rates", "value_type")
     if tick_table is not None:
         thresholds, ticks, shown, install = tick_table
         count = len(thresholds)
@@ -3751,40 +2729,81 @@ def series_origin_echo(applied, first_bar_ms):
     return echo
 
 
+def _price_step_note(lib, named, bars, count):
+    """The report's price_step_not_given object, or None. Without a step from the symbol file the
+    engine counts in steps of 0.01 (SymInfo::mintick). When one of the first 1,000 chart bars has a
+    price between two of those, the screen says so once, with the first such price. A native module
+    sets its own step and is told nothing; only such a module has the export asked for here."""
+    if named or hasattr(lib, "strategy_metrics_only_capability_v1"):
+        return None
+    for index in range(min(count, 1000)):
+        bar = bars[index]
+        for price in (bar.open, bar.high, bar.low, bar.close):
+            if not math.isfinite(price) or round(price, 2) == price:
+                continue
+            shown, _, exponent = repr(price).partition("e")
+            if exponent:  # repr writes a number under 0.0001 with an exponent
+                sign, digits = ("-", shown[1:]) if shown.startswith("-") else ("", shown)
+                shown = sign + "0." + "0" * (-int(exponent) - 1) + digits.replace(".", "")
+            example = "0." + "0" * (len(shown.partition(".")[2]) - 1) + "1"
+            with suppress(OSError, ValueError):  # a closed screen does not end the run
+                sys.stderr.write(
+                    "No price step was given, so this run counts in steps of 0.01. The price "
+                    f"{shown} lies between two steps, and fills are rounded. Name the step in the "
+                    f'file for PINEFORGE_SYMINFO, for example {{"mintick": {example}}}.\n')
+                sys.stderr.flush()
+            return {"price_step": 0.01, "price": price, "time_ms": int(bar.timestamp)}
+    return None
+
+
+def _add_price_step_note(diagnostics, note):
+    """Behind list_limits and before annualization, where pineforge-run writes it."""
+    if note is None:
+        return
+    annualization = diagnostics.pop("annualization", None)
+    diagnostics["price_step_not_given"] = note
+    if annualization is not None:
+        diagnostics["annualization"] = annualization
+
+
 class _AuxSecurityFeed:
-    """One snapshot of the chart symbol's request bars, reused for every state."""
+    """One snapshot of the chart symbol's request bars, reused for every state. lib is None
+    where the plan needs them and the library, which the run loads later, is not to be had."""
 
     def __init__(self, lib, path: Path, input_tf: str):
-        if not hasattr(lib, "strategy_set_aux_security_feed"):
+        if lib is not None and not hasattr(lib, "strategy_set_aux_security_feed"):
             raise StrategyLibraryError(
                 "strategy library lacks auxiliary request.security feed support "
                 "(strategy_set_aux_security_feed); rebuild it",
                 {"reason": "setter_missing"})
         self.input_tf = _utf8_option(input_tf, "--aux-security-input-tf")
         try:
-            raw = path.read_bytes()
+            with path.open("rb", buffering=0) as file:
+                # One pass gives the bars, the digest of their values and that of the
+                # file. A file that the library's reader leaves to this program is read
+                # again from its start.
+                source, parsed = _read_csv_file(path, file, lib, auxiliary=True)
         except OSError as error:
             raise _request_invalid(f"--aux-security-feed: {path}: {error.strerror or error}",
                                    "arguments") from None
-        if not raw:
+        except ChartBarsError as error:
+            raise _request_invalid(str(error), "arguments") from None
+        if not source.size:
             raise _request_invalid(f"auxiliary request.security OHLCV export is empty: {path}",
                                    "arguments")
-        parsed = _load_bars_bulk(raw)
-        if parsed is None:
-            try:
-                parsed = _load_bars_legacy(path, raw, auxiliary=True)
-            except ChartBarsError as error:
-                raise _request_invalid(str(error), "arguments") from None
         self.bars, self.count, feed_sha256 = parsed
         if not self.count:
             raise _request_invalid("auxiliary request.security OHLCV export contains no bars",
                                    "arguments")
         self.record = {"input_tf": input_tf,
-                       "source_file_sha256": hashlib.sha256(raw).hexdigest(),
+                       "source_file_sha256": source.sha256.hexdigest(),
                        "source_values_sha256": feed_sha256}
 
     def install(self, lib, state):
-        if lib.strategy_set_aux_security_feed(state, self.bars, self.count, self.input_tf) != 0:
+        # self.bars outlives every state, so the rows are lent. An older library copies them.
+        lend = getattr(lib, "strategy_set_aux_security_feed_borrowed_v1", None)
+        setter = lend or lib.strategy_set_aux_security_feed
+        if setter(state, self.bars, self.count, self.input_tf) != 0:
             detail = (_c_text(lib.strategy_get_last_error(state))
                       if hasattr(lib, "strategy_get_last_error") else "")
             error = _request_invalid("engine rejected auxiliary request.security feed"
@@ -3809,14 +2828,15 @@ class _AuxSecurityFeed:
 
 SYMBOL_FEED_CANONICALIZATION = "pf-symbol-feed-barc-close-le-v1"
 _SYMBOL_FEED_HASH_PREFIX = b"pineforge:symbol-feed:barc-close-le:v1\0"
-_SYMBOL_FEED_RECORD = struct.Struct("<5dqq")
 # The requests manifest's timeframe spelling and caps (scripts/run_strategy.py).
 _SYMBOL_TF_RE = re.compile(r"(?:[1-9][0-9]{0,4}|[1-9][0-9]{0,3}[DWMS])")
 _SYMBOL_KEY_MAX = 256
+_SYMBOL_HOURS_MAX = 65536  # hours may name many early closes
 _SYMBOL_STAMP_MAX = 2**53 - 1  # unix ms; the record is fingerprinted as a JSON number
 _SYMBOL_FACT_KEYS = (("tickerid", "canonical"), ("type", "type"), ("timezone", "timezone"),
                      ("country", "country"), ("session", "session"), ("currency", "currency"),
-                     ("trading_hours", "trading_hours"), ("pro_name", "pro_name"),
+                     ("regular_hours", "regular_hours"),
+                     ("extended_hours", "extended_hours"), ("pro_name", "pro_name"),
                      ("mintick", "mintick"), ("pointvalue", "pointvalue"))
 _SYMBOL_FEED_SETTERS = ("strategy_set_symbol_facts", "strategy_set_symbol_feed")
 
@@ -3849,17 +2869,17 @@ def _file_name_ok(name: str) -> bool:
     return True
 
 
-def _symbol_text(value, what: str) -> str:
+def _symbol_text(value, what: str, limit: int = _SYMBOL_KEY_MAX) -> str:
     try:
         if isinstance(value, str):
             value.encode("utf-8")
     except UnicodeEncodeError:
         value = None
-    if (not isinstance(value, str) or not value or len(value) > _SYMBOL_KEY_MAX
+    if (not isinstance(value, str) or not value or len(value) > limit
             or any(ord(ch) < 0x20 for ch in value)):
         raise SymbolFeedsError(
             f"--symbol-feeds: {what} must be a non-empty string of at most "
-            f"{_SYMBOL_KEY_MAX} characters without control characters, got {_shown(value)}",
+            f"{limit} characters without control characters, got {_shown(value)}",
             "symbol_text_invalid")
     return value
 
@@ -3897,31 +2917,64 @@ def _bar_close_ms(open_ms: int, tf: str) -> int:
         return None  # out of the calendar's range: refused by the caller
 
 
+def _add_symbol_rows(rows, bars, closes, hasher):
+    """Put a batch of (open, high, low, close, volume, timestamp, close time)
+    into both arrays and the hash, and empty it for the next rows."""
+    hasher.update(struct.pack("<" + "5dqq" * len(rows), *chain.from_iterable(rows)))
+    bars.add(struct.pack("5dq" * len(rows), *chain.from_iterable(row[:6] for row in rows)))
+    closes.add(struct.pack(f"{len(rows)}q", *(row[6] for row in rows)))
+    rows.clear()
+
+
 def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
     """One feed CSV -> ctypes bars and closes plus its record. Columns:
     timestamp (open, unix ms), open, high, low, close, optional volume (empty or
     NaN when the symbol publishes none) and optional time_close (unix ms); other
-    columns are ignored."""
+    columns are ignored. TradingView's file has `time` in place of timestamp
+    (`_price_columns`)."""
     where = f"--symbol-feeds: feed {symbol}@{tf} ({path})"
-    rows, lines = [], []
+
+    def misplaced(line, ts, close, next_line=None, next_open=None):
+        """The refusal of a row by its times and the next row's open, or None."""
+        if next_open is not None and next_open <= ts:
+            return SymbolFeedsError(f"{where} line {next_line}: timestamps must increase",
+                                    "feed_not_increasing")
+        if close <= ts or (next_open is not None and close > next_open):
+            return SymbolFeedsError(
+                f"{where} line {line}: its close {close} is not after its open {ts} "
+                "and at or before the next bar's open (is the timeframe right?)",
+                "feed_close_time_invalid")
+        return None
+
+    refusal = last = None
+    batch = []
+    hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
     try:
-        with path.open(newline="", encoding="utf-8-sig") as f:
-            reader = csv.DictReader(f)
-            columns = reader.fieldnames or []
+        with path.open("rb", buffering=0) as file:
+            source = _CsvFile(file)
+            with suppress(OSError):  # the rows below meet the same error in their turn
+                source.count()
+            bars, closes = _Records(BarC, source.rows), _Records(ctypes.c_int64, source.rows)
+            reader = csv.DictReader(source.text("utf-8-sig"))
+            header = reader.fieldnames or []
+            columns, opened = _price_columns(header, int)
             missing = [c for c in ("timestamp", "open", "high", "low", "close")
-                       if c not in columns]
+                       if columns[c] not in header]
             if missing:
                 raise SymbolFeedsError(f"{where}: no column {', '.join(missing)}",
                                        "feed_columns_missing")
             for row in reader:
                 line = reader.line_num
                 try:
-                    ts = int(row["timestamp"])
-                    o, h, l, c = (float(row[k]) for k in ("open", "high", "low", "close"))
-                    vol = (row.get("volume") or "").strip()
+                    ts = opened(row[columns["timestamp"]])
+                    o, h, l, c = (float(row[columns[k]]) for k in ("open", "high", "low", "close"))
+                    vol = (row.get(columns["volume"]) or "").strip()
                     v = float(vol) if vol else math.nan
-                    cell = (row.get("time_close") or "").strip()
+                    cell = (row.get(columns["time_close"]) or "").strip()
                     close = int(cell) if cell else None  # empty: open + timeframe
+                except _BadTime as e:
+                    raise SymbolFeedsError(f"{where} line {line}: {e}",
+                                           "feed_value_not_number") from None
                 except (TypeError, ValueError):
                     raise SymbolFeedsError(f"{where} line {line}: not a number",
                                            "feed_value_not_number") from None
@@ -3935,35 +2988,29 @@ def _load_symbol_feed(path: Path, symbol: str, tf: str) -> dict:
                     raise SymbolFeedsError(
                         f"{where} line {line}: a time must be unix milliseconds "
                         f"within +-{_SYMBOL_STAMP_MAX}", "feed_time_out_of_range")
-                rows.append((o, h, l, c, v, ts, close))
-                lines.append(line)
+                # In order, the bar before closes after its open and by this open.
+                if last and not last[1] < last[2] <= ts and not refusal:
+                    refusal = misplaced(*last, line, ts)
+                last = line, ts, close
+                batch.append((o, h, l, c, v, ts, close))
+                if len(batch) == _BAR_BULK_SLAB_ROWS:
+                    _add_symbol_rows(batch, bars, closes, hasher)
+            _add_symbol_rows(batch, bars, closes, hasher)
     except OSError as e:
         raise SymbolFeedsError(f"{where}: {e.strerror or e}", "feed_unreadable") from None
     except (UnicodeDecodeError, csv.Error) as e:
         raise SymbolFeedsError(f"{where}: not a UTF-8 CSV ({e})", "feed_not_utf8_csv") from None
-    n = len(rows)
-    bars = (BarC * n)()
-    closes = (ctypes.c_int64 * n)()
-    hasher = hashlib.sha256(_SYMBOL_FEED_HASH_PREFIX)
-    for i, (o, h, l, c, v, ts, close) in enumerate(rows):
-        next_open = rows[i + 1][5] if i + 1 < n else None
-        if next_open is not None and next_open <= ts:
-            raise SymbolFeedsError(f"{where} line {lines[i + 1]}: timestamps must increase",
-                                   "feed_not_increasing")
-        if close <= ts or (next_open is not None and close > next_open):
-            raise SymbolFeedsError(
-                f"{where} line {lines[i]}: its close {close} is not after its open {ts} "
-                "and at or before the next bar's open (is the timeframe right?)",
-                "feed_close_time_invalid")
-        bars[i].open, bars[i].high, bars[i].low, bars[i].close = o, h, l, c
-        bars[i].volume, bars[i].timestamp = v, ts
-        closes[i] = close
-        hasher.update(_SYMBOL_FEED_RECORD.pack(o, h, l, c, v, ts, close))
+    # The order of the rows is judged only once every row could be read.
+    if last and not refusal:
+        refusal = misplaced(*last)
+    if refusal:
+        raise refusal
     # A header-only feed is installed as the engine documents it: its requests
     # read na on every bar (a symbol with no bars in the window).
+    n, bars, closes = bars.count, bars.array(), closes.array()
     record = {"bars": n, "source_values_sha256": hasher.hexdigest()}
     if n:
-        record.update(first_ts=rows[0][5], last_ts=rows[-1][5])
+        record.update(first_ts=bars[0].timestamp, last_ts=bars[n - 1].timestamp)
     return {"timeframe": tf, "bars": bars, "close_ms": closes, "n": n, "record": record}
 
 
@@ -3987,7 +3034,8 @@ def _session_rows(si):
 
 def _symbol_facts(doc, symbol: str) -> list:
     """Catalog facts and local session rows to pass to strategy_set_symbol_facts.
-    Absent, null or empty values set nothing; unknown keys are ignored."""
+    Absent, null or empty values set nothing. The fields checked here come first, then
+    every other text and number of the record and of its syminfo_metadata table."""
     if doc is None:
         return []
     si = doc.get("syminfo", doc) if isinstance(doc, dict) else None
@@ -4013,12 +3061,18 @@ def _symbol_facts(doc, symbol: str) -> list:
                 raise SyminfoError(message, "symbol_metadata_rejected", {"field": "point_value"})
             facts.append((field, float(value)))
         else:
-            facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}")))
+            hours = key in ("session", "regular_hours", "extended_hours")
+            limit = _SYMBOL_HOURS_MAX if hours else _SYMBOL_KEY_MAX
+            facts.append((field, _symbol_text(value, f"{symbol}: syminfo.{key}", limit)))
     try:
         for field, date, session in _session_rows(si):
             facts.append((field, str(date) if session is None else f"{date}={session}"))
     except TypeError as error:
         raise SymbolFeedsError(f"--symbol-feeds: {symbol}: {error}", "session_date_invalid") from None
+    checked = {key for key, _ in _SYMBOL_FACT_KEYS}
+    for table in (si, si.get("syminfo_metadata")):
+        if isinstance(table, dict):
+            facts.extend(_other_fields(table, checked))
     return facts
 
 
@@ -4083,7 +3137,7 @@ def _resolve_chart_source(args):
         if not same:
             raise _request_invalid("error: --ohlcv-bin and the index chart must name the same file", "ohlcv_bin")
     binary = args.ohlcv_bin if args.ohlcv_bin is not None else chart
-    if args.ohlcv is None and binary is None:
+    if args.ohlcv is None and binary is None and not getattr(args, "memory_plan", False):
         raise _request_invalid("error: one of --ohlcv, --ohlcv-bin or the index chart is required", "ohlcv")
     if binary is not None:
         args.ohlcv_bin = binary
@@ -4109,7 +3163,7 @@ def load_symbol_feeds(index_path: Path, *, verify_bin="full", max_symbol_feeds=N
         return result
 
 
-def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds):
+def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds, count=None):
     symbols = doc["symbols"]
     if max_symbol_feeds and len(symbols) > max_symbol_feeds:
         raise SymbolFeedsError(f"--symbol-feeds: more than {max_symbol_feeds} symbols",
@@ -4133,19 +3187,19 @@ def _load_index_feeds(index_path, doc, verify_bin, pending, max_symbol_feeds):
                 raise SymbolFeedsError(
                     f"--symbol-feeds: {symbol}: two feeds at timeframe {canonical}",
                     "duplicate_timeframe")
-            if not isinstance(file, str) or not file or not _file_name_ok(file):
+            if not _count_in_index(file) and (not isinstance(file, str) or not file or not _file_name_ok(file)):
                 raise SymbolFeedsError(
                     f"--symbol-feeds: {symbol}@{canonical}: the feed must name a CSV file",
                     "feed_path_invalid")
-            named[canonical] = index_path.parent / file
+            named[canonical] = file if isinstance(file, int) else index_path.parent / file
         facts = _symbol_facts(syminfo, symbol)
         loaded = []
         for tf, path in named.items():
-            if path.suffix == ".bin":
+            if count is None and path.suffix == ".bin":
                 feed = pending.enter_context(load_bars_bin(path, verify_bin=verify_bin, feed=True))
                 feed["timeframe"] = tf
-            else:
-                feed = _load_symbol_feed(path, symbol, tf)
+            else:  # a memory plan only counts the rows
+                feed = (count or _load_symbol_feed)(path, symbol, tf)
             loaded.append(feed)
         if key is not None or loaded:
             out.append({"symbol": key, "facts": facts, "feeds": loaded})
@@ -4181,13 +3235,13 @@ def _run_symbol_feeds(args, binary_inputs):
         options["max_symbol_feeds"] = args.max_symbol_feeds
     symbols = load_symbol_feeds(args.symbol_feeds, **options)
     binary_inputs.callback(close_symbol_feeds, symbols)
-    return symbols
+    return _tell_long_bars(symbols)
 
 
 def _release_copied_feeds(symbols):
     for sym in symbols or ():
         for feed in sym["feeds"]:
-            if not isinstance(feed, _MappedBars):
+            if not isinstance(feed, _MappedBars) and not feed.get("lent"):
                 feed["bars"] = feed["close_ms"] = None
 
 
@@ -4200,7 +3254,7 @@ def _split_feed_groups(groups):
 
 def install_symbol_feeds(lib, strat, symbols) -> None:
     """Install named instruments' facts and feeds, then the chart's own feeds.
-    Only named instruments borrow binary views through strategy_free.
+    Named instruments' rows are lent through strategy_free, own feeds are copied.
     A setter's refusal keeps run_json's text, with the engine's code and
     arguments for it when the library reports one (the engine names why it
     refused: a specific symbol_feeds_refused reason, out_of_memory, an engine
@@ -4211,8 +3265,8 @@ def install_symbol_feeds(lib, strat, symbols) -> None:
             "--symbol-feeds: the strategy library has no strategy_set_native_security_feed, "
             "so the chart's own feeds cannot be installed", "library_without_symbol_feeds")
     missing = [n for n in _SYMBOL_FEED_SETTERS if not hasattr(lib, n)] if symbols else []
-    if (any(isinstance(feed, _MappedBars) for sym in symbols for feed in sym["feeds"])
-            and not hasattr(lib, "strategy_set_symbol_feed_borrowed_v1")):
+    lend = getattr(lib, "strategy_set_symbol_feed_borrowed_v1", None)
+    if lend is None and any(isinstance(f, _MappedBars) for sym in symbols for f in sym["feeds"]):
         missing.append("strategy_set_symbol_feed_borrowed_v1")
     if missing:
         raise SymbolFeedsError(
@@ -4220,11 +3274,13 @@ def install_symbol_feeds(lib, strat, symbols) -> None:
             "other symbols' bars cannot be installed (engine 1.0.0 or later)",
             "library_without_symbol_feeds")
 
-    def refused(what):
+    def refused(what, csv=False):
         detail = ""
         if hasattr(lib, "strategy_get_last_error"):
             err = lib.strategy_get_last_error(strat)
             detail = err.decode("utf-8", "replace") if err else ""
+        if csv:  # the same words whether the rows are lent or copied
+            detail = detail.replace("_feed_borrowed_v1: ", "_feed: ", 1)
         error = SymbolFeedsError(f"--symbol-feeds: the engine refused {what}"
                                  + (f": {detail}" if detail else ""), "engine_refused")
         engine = engine_failure_code(lib, strat)
@@ -4239,12 +3295,10 @@ def install_symbol_feeds(lib, strat, symbols) -> None:
             if lib.strategy_set_symbol_facts(strat, key, field.encode(), text.encode()) != 0:
                 refused(f"the {field} of {sym['symbol']}")
         for feed in sym["feeds"]:
-            setter = (lib.strategy_set_symbol_feed_borrowed_v1 if isinstance(feed, _MappedBars)
-                      else lib.strategy_set_symbol_feed)
+            setter, feed["lent"] = lend or lib.strategy_set_symbol_feed, lend is not None
             if setter(strat, key, feed["timeframe"].encode(),
                       feed["bars"], feed["close_ms"], feed["n"]) != 0:
-                refused(f"the feed {sym['symbol']}@{feed['timeframe']}")
-
+                refused(f"the feed {sym['symbol']}@{feed['timeframe']}", not isinstance(feed, _MappedBars))
     for feed in own:
         if lib.strategy_set_native_security_feed(
                 strat, feed["timeframe"].encode(), feed["bars"], feed["n"]) != 0:
@@ -4692,12 +3746,12 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
 
     n = int(report.trades_len)
     trades = _JSONRecordArray(lambda: (trade_at(i) for i in range(n)), n, trade_at)
-    closed, wins, losses = 0, 0, 0
-    best, worst = 0.0, 0.0
-    cum, peak, max_dd = 0.0, 0.0, 0.0
+    open_counts = int(report.metrics.all.num_trades) == n  # as in _sink_summary
+    best, worst = math.nan, math.nan  # none before the first close
+    closed, wins, losses, cum, peak, max_dd = 0, 0, 0, 0.0, 0.0, 0.0
     for i in range(n):
         p = float(report.trades[i].pnl)
-        if not report.trades[i].open_at_end:
+        if open_counts or not report.trades[i].open_at_end:
             # Start with the first close and keep its sign on zero ties.
             best = _extreme(max, best, p) if closed else p
             worst = _extreme(min, worst, p) if closed else p
@@ -4707,6 +3761,9 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
         cum += p
         peak = _extreme(max, peak, cum)
         max_dd = _extreme(min, max_dd, cum - peak)
+    if closed and math.isnan(worst):
+        # A missing profit has no sign left in its row; the engine counted it.
+        wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
 
     # Computed trading metrics (ABI v2): all/longs/shorts trade stats + the
     # equity-curve-derived block (sharpe/sortino/cagr/calmar/...). See the
@@ -4729,6 +3786,10 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
     points = int(report.equity_curve_len) if report.equity_curve else 0
     equity_curve = _JSONRecordArray(
         lambda: (point_at(i) for i in range(points)), points, point_at)
+    # _validate_report_result reads each row of both before the report is written.
+    trades.checked = equity_curve.checked = True
+    if isinstance(report.equity_curve, ctypes.POINTER(EquityPointC)):
+        _take_rows_in_blocks(report, trades, equity_curve, trade_entry_incarnations)
 
     return {
         "engine": "pineforge",
@@ -4764,13 +3825,43 @@ def build_report_dict(report: ReportC, ohlcv_path: Path,
             "magnifier_sub_bars_total":     int(report.magnifier_sub_bars_total),
             "magnifier_sample_ticks_total": int(report.magnifier_sample_ticks_total),
             "bar_magnifier_enabled":        bool(report.bar_magnifier_enabled),
-            **_annualization_block(
-                equity_curve, metrics, trades, window_anchor, initial_capital),
+            **{k: v for k, v in (applied_runtime or {}).items() if k == "list_limits"},
+            **_annualization_block(equity_curve, metrics, trades, window_anchor, initial_capital),
         },
         "trades": trades,
         "metrics": metrics,
         "equity_curve": equity_curve,
     }
+
+
+def _take_rows_in_blocks(report, trades, equity_curve, incarnations):
+    """Let the run's C arrays be checked and written many rows at a time."""
+    from pf_sink import doubtful_trades, point_texts, trade_texts
+
+    def place(rows):
+        return ctypes.cast(rows, ctypes.c_void_p).value
+
+    def one_of(rows):
+        return lambda i: json.dumps(rows[i], separators=(",", ":"), allow_nan=False)
+
+    def incarnation(i):
+        if callable(incarnations):
+            return int(incarnations(i))
+        return int(incarnations[i]) if incarnations is not None and i < len(incarnations) else 0
+
+    trades.texts = lambda: trade_texts(
+        place(report.trades), len(trades), incarnation, one_of(trades))
+    equity_curve.texts = lambda: point_texts(
+        place(report.equity_curve), len(equity_curve), one_of(equity_curve))
+    trades.doubtful = lambda: (
+        trades[i] for i in doubtful_trades(place(report.trades), len(trades)))
+    equity_curve.doubtful = tuple  # none: a point may miss its numbers, and then writes null
+
+
+def _rows_to_check(rows):
+    """All of them, but of the run's C arrays only those that could be refused."""
+    doubtful = getattr(rows, "doubtful", None)
+    return rows if doubtful is None else doubtful()
 
 
 def _extreme(compare, previous, value):
@@ -4784,7 +3875,7 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
     if "replay" in out:
         _validate_replay_result(out, equity_only=equity_only)
     if not equity_only:
-        for trade in out["trades"]:
+        for trade in _rows_to_check(out["trades"]):
             for key, field in (
                 ("entry_price", "trades.entry_price"),
                 ("exit_price", "trades.exit_price"),
@@ -4793,7 +3884,8 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
                 ("max_drawdown", "trades.max_drawdown"),
                 ("commission", "trades.commission"),
             ):
-                if trade[key] is not None and not math.isfinite(trade[key]):
+                # A calculated value may be missing, the units may not.
+                if (key == "qty" if trade[key] is None else not math.isfinite(trade[key])):
                     raise RunFailure(f"the report result {field} is not finite",
                                      "report_result_invalid",
                                      {"field": field, "reason": "nonfinite"})
@@ -4818,7 +3910,7 @@ def _validate_report_result(out: dict, *, validate_summary: bool = True,
                     raise RunFailure(f"the report result {metric_field} is not finite",
                                      "report_result_invalid",
                                      {"field": metric_field, "reason": "nonfinite"})
-    for point in out["equity_curve"]:
+    for point in _rows_to_check(out["equity_curve"]):
         for key, field in (
             ("equity", "equity_curve.equity"),
             ("open_profit", "equity_curve.open_profit"),
@@ -5020,7 +4112,7 @@ def run_failure(lib, strat):
 # The order of a selected run; each step ends the run with its typed failure line:
 #   1. validate the flags and the request: nothing is read, nothing is loaded;
 #   2. open the phase writer (its descriptor is checked before any strategy code loads);
-#   3. ADMISSION from the request-feed inventory and the candidate support constants, before
+#   3. ADMISSION of the chart's timeframe, before
 #      load_bars, load_symbol_feeds, any ctypes load (the planner included), any strategy
 #      construction and the first phase record;
 #   4. phase preflight; load the primary feed once; plan with the native planner; trim by a
@@ -5170,8 +4262,8 @@ def _post_boundary_engine_failure(failure, phases):
     engine out_of_memory (reason resource) and an engine_unclassified_error (reason exception)
     are report_post_execution_failed; every other engine code, and every failure
     before the boundary (a strategy failure during execution included), is returned unchanged."""
-    phase = _boundary_phase(phases)
-    if phase is None:
+    failure, phase = _memory_failure(failure), _boundary_phase(phases)
+    if phase is None or failure[1] == "out_of_memory" and _memory_limited():
         return failure
     code = failure[1]
     if code == "out_of_memory":
@@ -5217,10 +4309,11 @@ def _read_observation(lib, state) -> dict:
 
 
 def _syminfo_clock(syminfo_path) -> tuple:
-    """(timezone, session) of the --syminfo file as text, "" for an absent or empty member:
-    read as data, with no library, in the shape apply_syminfo reads it (flat or wrapped under
-    "syminfo"; a member that is present is str()-ed, as apply_syminfo sends it). The planner
-    treats "" as UTC and 24x7. A file apply_syminfo would refuse has the same refusal here."""
+    """(timezone, session, the record) of the --syminfo file, the two as text, "" for an absent
+    or empty member: read as data, with no library, in the shape apply_syminfo reads it (flat or
+    wrapped under "syminfo"; a member that is present is str()-ed, as apply_syminfo sends it).
+    The planner treats "" as UTC and 24x7. A file apply_syminfo would refuse has the same
+    refusal here."""
     def unreadable(text, reason):
         return SyminfoError(text, "syminfo_unreadable", {"reason": reason})
 
@@ -5248,7 +4341,63 @@ def _syminfo_clock(syminfo_path) -> tuple:
         except UnicodeEncodeError:
             raise unreadable(f"syminfo.{key} must be UTF-8 text", "value_type") from None
         clock.append(value)
-    return clock[0], clock[1]
+    return clock[0], clock[1], si
+
+
+def _market_days(si, dated, aux_feed):
+    """What the symbol's record says about its days, for the plan: each list as apply_syminfo
+    sends it to the run, and whether the session is an extended one. None where it changes
+    nothing: no day is listed, no bar is counted by trading dates (dated), and the session is a
+    regular one. What the engine refuses in a list is left out here. The run gets it and says so."""
+    import selected_window_plan
+
+    holidays, corrections = [], []
+    try:
+        for _key, date, session in _session_rows(si):
+            hours = None if session is None else session.encode()
+            try:
+                datetime(date // 10000, date // 100 % 100, date % 100)
+            except ValueError:
+                continue  # no such date
+            if hours is None:
+                holidays.append(date)
+            else:
+                corrections.append((date, session))
+    except (TypeError, UnicodeError) as error:
+        raise SyminfoError(str(error), "syminfo_unreadable", {"reason": "value_type"}) from None
+    kind, numbers = "", {}
+    for key, value in _other_fields(si, _SYMINFO_CHECKED):
+        if not isinstance(value, str):
+            numbers[key] = value
+        elif key == "type":
+            kind = value
+    runner = si.get("_pineforge_runner_syminfo")
+    if isinstance(runner, dict):
+        strings = runner.get("strings")
+        for member in (runner.get("type"),
+                       strings.get("type") if isinstance(strings, dict) else None):
+            with suppress(UnicodeEncodeError):
+                kind = (str(member).encode().partition(b"\0")[0].decode() if member else "") or kind
+    metadata = si.get("syminfo_metadata")
+    for key, value in metadata.items() if isinstance(metadata, dict) else ():
+        with suppress(TypeError, ValueError, OverflowError):
+            numbers[key] = float(value)
+    days = []
+    with suppress(KeyError, ValueError, OverflowError):  # a day is missing, or no number
+        days = [(round(numbers[f"symbol_calendar_open:{day}"]),
+                 round(numbers[f"symbol_calendar_close:{day}"]))
+                for day in range(round(numbers.get("symbol_calendar_days", 0)))]
+    if (any(opened >= closed for opened, closed in days)
+            or any(before[1] > after[0] for before, after in zip(days, days[1:]))):
+        days = []
+    if si.get("session_kind") == "extended":  # every bar counts there, also outside the hours
+        kind += ";extended"
+    elif not (dated or holidays or corrections or days):
+        return None
+    return selected_window_plan.MarketDays(
+        symbol_type=kind, holidays=holidays, corrections=corrections, trading_days=days,
+        security_rows=aux_feed.bars if aux_feed else None,
+        security_row_count=aux_feed.count if aux_feed else 0)
 
 
 def _write_report(text, phases=None, *, destination=None) -> int:
@@ -5268,13 +4417,19 @@ def _write_report(text, phases=None, *, destination=None) -> int:
         if isinstance(text, str):
             _report_output(destination).write(text)
         else:
-            # A fully prepared, ASCII JSON temporary. No report byte is
-            # published until serialization and native cleanup have succeeded.
+            def send(chunk):
+                written = _send_report(destination, chunk)
+                if written is not None and written != len(chunk):
+                    raise OSError("short report write")
+
+            # A fully prepared, ASCII JSON temporary, or a proven document that is
+            # serialized again here. Everything that can refuse the run came before.
             try:
-                while chunk := text.read(1024 * 1024):
-                    written = _report_output(destination).write(chunk)
-                    if written is not None and written != len(chunk):
-                        raise OSError("short report write")
+                if isinstance(text, _DirectReport):
+                    text.publish(send)
+                else:
+                    while chunk := text.read(1024 * 1024):
+                        send(chunk)
             finally:
                 # Close errors after publication obey the same stderr-only
                 # rule as report-channel errors; the outer resource stack is idempotent.
@@ -5334,15 +4489,27 @@ def _capabilities_main(args) -> int:
     (ABI check, required exports) and no strategy is constructed."""
     import selected_window_report as swr
     lib = load_strategy(args.so)
-    document = swr.capabilities_record(_runtime_supports_selected_window(lib))
+    ready = _runtime_supports_selected_window(lib)
+    document = swr.capabilities_record(ready)
     # The harness now implements the full file contract; the borrowed runtime
     # export is the remaining library requirement (QC7a). Old builds omit it.
-    if (sys.byteorder == "little" and ctypes.sizeof(BarC) == 48
-            and all(hasattr(lib, name) for name in (*_SYMBOL_FEED_SETTERS, "strategy_set_symbol_feed_borrowed_v1"))):
+    binary = (sys.byteorder == "little" and ctypes.sizeof(BarC) == 48
+              and all(hasattr(lib, name) for name in (*_SYMBOL_FEED_SETTERS, "strategy_set_symbol_feed_borrowed_v1")))
+    if binary:
         document["capabilities"]["bars_bin_version"] = 1
-    # Selected-window mode still requires a CSV chart.
-    document["capabilities"]["selected_window_bars_bin_version"] = 0
+    # A range takes binary bars where a run without one does.
+    document["capabilities"]["selected_window_bars_bin_version"] = 1 if ready and binary else 0
     return _write_report(json.dumps(document, separators=(",", ":"), allow_nan=False) + "\n")
+
+
+def _load_chart(args, binary_inputs):
+    """(chart, row count, source_values_sha256) of a run's chart, text or binary. The rows are
+    in chart["bars"] and nowhere else: another name for them would keep a binary map open."""
+    if args.ohlcv_bin is not None:
+        chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
+        return chart, chart["n"], chart["source_values_sha256"]
+    bars, n, source_values_sha256 = load_bars(args.ohlcv, args.so)
+    return {"bars": bars}, n, source_values_sha256
 
 
 def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
@@ -5362,10 +4529,10 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     # 2. The phase transport is checked before any strategy code loads. Validation only runs
     #    no strategy and has no phases.
     phases = None if args.validate_window_only else _open_phases(args.run_phase_fd, always=True)
-    # 3. Admission: the candidate support constants against the primary chart token and the
-    #    artifact's request-feed inventory (this --so, hashed and never loaded; the inventory
-    #    beside it). Raises InventoryAdmissionError (window_mode_unsupported) before any feed,
-    #    ctypes library, strategy or phase record. The refusal keeps its code and detail.
+    # 3. Admission: the build's support policy against the chart's timeframe.
+    #    The policy takes every request, so their inventory stays
+    #    unread. A refusal is window_mode_unsupported, before any feed, ctypes library,
+    #    strategy or phase record, and keeps its code and detail.
     inventory_limits = ({"max_inventory_bytes": args.max_inventory_bytes}
                         if args.max_inventory_bytes else {})
     try:
@@ -5374,42 +4541,47 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             swr.support_policy(), **inventory_limits)
     except request_feed_inventory.InventoryAdmissionError as error:
         raise RunFailure(error.message, error.code, error.detail) from None
-
-    # Keep admission ahead of all index/feed I/O. Selected chart identity is
-    # still CSV-only in 1.7.0 (QC6a); its symbol feeds may be borrowed binaries.
+    # Keep admission ahead of all index/feed I/O.
     _resolve_chart_source(args)
-    if args.ohlcv_bin is not None:
-        raise _request_invalid("error: selected-window mode requires a CSV chart", "ohlcv_bin")
-
+    _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples)
     # 4. Preflight: the primary feed is read once and planned by the native planner.
     _advance(phases, "preflight")
-    bars, n, source_values_sha256 = load_bars(args.ohlcv)
+    chart, n, source_values_sha256 = _load_chart(args, binary_inputs)
     source_bytes_sha256 = _sha256_file(args.ohlcv)
     if source_bytes_sha256 is None:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: the file cannot be read", "io")
-    timezone_text, session_text = _syminfo_clock(args.syminfo) if args.syminfo else ("", "")
+    timezone_text, session_text, syminfo = (_syminfo_clock(args.syminfo) if args.syminfo
+                                            else ("", "", {}))
+    # A bar of several days is counted by trading dates, also by those of the requests' bars.
+    dated = swr.counts_trading_dates(request)
+    aux_feed = (_AuxSecurityFeed(_reading_library(args.so), args.aux_security_feed,
+                                 args.aux_security_input_tf)
+                if dated and args.aux_security_feed else None)
+    days = _market_days(syminfo, dated, aux_feed)
     import selected_window_plan
     planner = selected_window_plan.SelectedPrimaryPlanner(trusted_planner_path())
-    plan = planner.plan(
-        bars, n, start_ms=request.start_ms, end_ms=request.end_ms,
-        fed_start_ms=request.fed_start_ms, preroll_bars=request.preroll_bars,
-        input_tf=request.input_tf, script_tf=request.script_tf,
+    asked = dict(
+        start_ms=request.start_ms, end_ms=request.end_ms,
+        # The plan's field ends at 32 bits. No chart has so many bars.
+        fed_start_ms=request.fed_start_ms, preroll_bars=min(request.preroll_bars, 0xFFFFFFFF),
+        input_tf=request.input_tf, script_tf=script_tf.decode("utf-8"),
         chart_timezone=args.chart_tz, engine_timezone=timezone_text, session=session_text,
         feed_tolerant=True)
+    plan = (planner.plan(chart["bars"], n, **asked) if days is None
+            else planner.plan_with_days(chart["bars"], n, days, **asked))
     refusal = swr.refusal_for_plan(
-        plan, request, timezone=swr.calendar_timezone(args.chart_tz),
+        plan, request, timezone=swr.calendar_timezone(timezone_text),
         session=swr.calendar_session(session_text))
     if refusal is not None:
         raise refusal
     # The retained rows are a view of the same allocation; the evaluated hash restarts the
     # existing primary hash domain over them (equal to the supplied hash when nothing is cut).
-    retained, fed_count = swr.retained_rows(
-        bars, n, plan["trim_index"], plan["fed_input_bars"], BarC)
+    chart["bars"], fed_count = swr.retained_rows(
+        chart["bars"], n, plan["trim_index"], plan["fed_input_bars"], BarC)
     evaluated_values_sha256 = source_values_sha256
     if plan["trim_index"]:
         hasher = _new_source_feed_hasher()
-        swr.update_rows_hash(hasher, bars, plan["trim_index"], fed_count, BarC,
-                             _SOURCE_FEED_RECORD)
+        swr.update_rows_hash(hasher, chart["bars"], 0, fed_count, BarC, _SOURCE_FEED_RECORD)
         evaluated_values_sha256 = hasher.hexdigest()
     feed = {
         "input_tf_seconds": request.input_tf_seconds,
@@ -5417,7 +4589,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         "source_values_sha256": source_values_sha256,
         "evaluated_source_values_sha256": evaluated_values_sha256,
     }
-    calendar = swr.calendar_record(args.chart_tz, session_text)
+    calendar = swr.calendar_record(timezone_text, session_text)
     if args.validate_window_only:
         # Not execution evidence: the counts are the plan's, no strategy was loaded or run.
         window = swr.build_report_window(request, plan, applied=False, feed=feed,
@@ -5437,26 +4609,29 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
     if args.outputs:
         require_outputs(lib)
     abi = swr.SelectedWindowAbi(lib)
-    aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
-                if args.aux_security_feed else None)
-    vw_on = bool(args.magnifier_volume_weighted) and bar_magnifier == 1
+    if args.aux_security_feed and aux_feed is None:
+        aux_feed = _AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
+    bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
     syminfo_applied: dict = {}
+    price_step_named = False  # by the --syminfo file
+    if getattr(args, "report_sink_format", 1) == 2:
+        args._sink_origin = _result_origin(args, source_values_sha256)
 
     def _make_state():
         """A fresh, fully configured strategy state (the ordinary run's setup without the
         legacy trade-start gate, which selected mode refuses); freed again if it fails."""
-        nonlocal syminfo_applied
-        st = _create_strategy_with_ta_lookback(
-            lib, checked, args)
+        nonlocal syminfo_applied, price_step_named
+        st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
             _apply_memory_limit(lib, st, args)
             apply_settings(lib, st, inputs, overrides, checked)
             if args.syminfo:
                 r = apply_syminfo(lib, st, args.syminfo)
+                price_step_named = getattr(r, "names_price_step", False)
                 syminfo_applied = series_origin_echo(
-                    r if isinstance(r, dict) else {},
-                    retained[0].timestamp if fed_count else None)
+                    dict(r) if isinstance(r, dict) else {},
+                    chart["bars"][0].timestamp if fed_count else None)
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
             if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
@@ -5471,6 +4646,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 apply_scratch_tables(lib, st, default_scratch_manifest(fed_count),
                                      getattr(args, "live_order_ids_limit", None))
                 args._scratch_arena_admitted = _require_jailed_arena(lib, st)
+            # The report sink comes last, on a strategy that is configured in full.
             sink = _new_report_sink(lib, st, args)
             if getattr(args, "report_replay", False) or getattr(args, "report_replay_sink", None):
                 args._replay_capture = binary_inputs.enter_context(
@@ -5485,7 +4661,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         return st, sink
 
     report = ReportC()
-    binding = None
+    binding = buffer = None
     state, sink = _make_state()
     try:
         _release_copied_feeds(symbol_feeds)
@@ -5496,15 +4672,15 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         binding.attach()
         if abort is not None:
             abort.begin_call()
-        lib.run_backtest_full(
-            state, retained, fed_count,
+        _in_container(lib)(
+            state, chart["bars"], fed_count,
             input_tf, script_tf,
             bar_magnifier, magnifier_samples, magnifier_dist,
             ctypes.byref(report))
         elapsed = time.time() - started
         # The callback's retained exception comes before any report access.
         binding.raise_if_failed()
-        failure = run_failure(lib, state)
+        failure = _noted_failure(lib, state, report)
         if failure is not None:
             # After the acknowledged boundary an engine out_of_memory or unclassified failure
             # is report_post_execution_failed; a failure during execution is unchanged.
@@ -5541,6 +4717,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
+        price_step = _price_step_note(lib, price_step_named, chart["bars"], fed_count)
         window = swr.build_report_window(request, plan, applied=True, feed=feed,
                                          calendar=calendar)
         applied_runtime = {
@@ -5555,7 +4732,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             "magnifier_dist":     args.magnifier_dist.strip().lower() or "endpoints",
             "magnifier_volume_weighted": vw_on,
             "trade_start_ms":     None,
-            "chart_tz":           args.chart_tz or "",
+            "chart_tz":           args.chart_tz or "", **_list_limits(args, settings_receipt),
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
@@ -5585,15 +4762,17 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         replay_options = _read_report_replay(lib, state, args, sink)
         builder = _build_sink_report if sink is not None else build_report_dict
         out = builder(
-            report, args.ohlcv, fed_count, plan["fed_first_data_ms"], plan["fed_last_data_ms"],
-            elapsed, inputs, overrides, applied_runtime,
+            report, args.ohlcv, plan["fed_input_bars"], plan["fed_first_data_ms"],
+            plan["fed_last_data_ms"], elapsed, inputs, overrides, applied_runtime,
             sink if sink is not None else trade_entry_incarnations,
             window_anchor=True, initial_capital=engine_initial_capital, **replay_options)
         if sink is None:
             _validate_report_result(out)
+        _add_price_step_note(out["diagnostics"], price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
-        _add_run_warnings(lib, state, out["diagnostics"])
+        _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
+        _add_notes(out["diagnostics"], chart["bars"], fed_count)
         out["report_window"] = window
         out["report_shape"] = swr.report_shape_full(
             equity_points, sink.counts["T"] if sink is not None else len(out["trades"]))
@@ -5612,14 +4791,8 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             applied_runtime,
             source_feed_sha256=source_values_sha256,
         )
-        provenance["codegen"]["generated_cpp_sha256"] = (
-            _sha256_file(args.generated_cpp) if args.generated_cpp else None)
-        cpp_text = ""
-        if args.generated_cpp:
-            with open(args.generated_cpp, encoding="utf-8", errors="replace") as source:
-                cpp_text = source.read()
-        provenance = normalize_release_provenance(
-            provenance, cpp_text, settings_receipt, checked)
+        provenance["codegen"]["generated_cpp_sha256"] = _script_sha256(args)
+        provenance = normalize_release_provenance(provenance, settings_receipt, checked)
         provenance["schema_version"] = swr.FINGERPRINT_VERSION
         fingerprint = build_fingerprint(provenance)
         fingerprint["version"] = swr.FINGERPRINT_VERSION
@@ -5628,7 +4801,7 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
         # native curve at the strategy's initial capital: all checked before serialization.
         swr.check_report_placements(out, window)
         initial_capital = provenance["strategy"].get("initial_capital")
-        if sink is not None and not getattr(sink, "fd_mode", False):
+        if sink is not None and not _rows_elsewhere(sink):
             # verify() checked every record and the receipt. The engine's
             # selected latches own the window observations; only the anchor
             # and trailer count are needed here, including the M = 0 case.
@@ -5641,15 +4814,17 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             swr.check_selected_curve(out["equity_curve"], request.start_ms,
                                      plan["window_script_bars"], initial_capital,
                                      report_replay=bool(replay_options))
-        # Fd mode trusts the native selected presentation and the checked
-        # observation/counts. No E point is available for a Python anchor
-        # recheck: the stream goes directly to the trusted finalizer.
+        # Fd mode and a result file trust the native selected presentation and
+        # the checked observation/counts. No E point is available for a Python
+        # anchor recheck: a stream goes directly to the trusted finalizer.
         # 6. Serialization begins; the timing is known now and is outside the provenance.
         _advance(phases, "serialization")
         out["diagnostics"]["phase_timing"] = phases.writer.phase_timing()
-        buffer = _prepare_report_json(out, binary_inputs, args, sink)
+        buffer = _prepare_report_json(_noted_trades(out), binary_inputs, args, sink)
         if output_files is not None:
             output_files.close()  # surface column close failures before report publication
+        if getattr(sink, "blocks", False):
+            _finish_result_file(sink, buffer)
     except Exception as error:
         # Once the engine has acknowledged result_assembly (the REAL writer phase), an
         # unclassified failure is report_post_execution_failed{phase, reason}; typed faults,
@@ -5666,10 +4841,10 @@ def _selected_run(args, inputs, overrides, input_tf, script_tf, bar_magnifier,
             abi.clear(state)
         except Exception:
             pass
-        _free_sink_run(lib, state, report, sink)
+        _free_after_report(buffer, lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
-    status = _write_report(buffer, phases)
+    status = _write_report(_fits_container(buffer), phases)
     if status:
         return status
     try:
@@ -5728,7 +4903,7 @@ def main(argv=None) -> int:
     cannot take whole (_main): exit 1 with the reason on stderr and no line after
     the part written. The csv2bin subcommand instead returns 2 on refusal and
     writes its one failure line to stderr (the converter contract)."""
-    with _LibraryReportRun():
+    with _LibraryReportRun(), _ProcessMemory():
         tokens = sys.argv[1:] if argv is None else argv
         if tokens and tokens[0] == "csv2bin":
             return _csv2bin_main(tokens[1:])
@@ -5736,7 +4911,7 @@ def main(argv=None) -> int:
         try:
             with ExitStack() as binary_inputs:
                 binary_inputs._sigterm_abort = abort
-                return _main(argv, binary_inputs)
+                return _memory_main(argv, binary_inputs)
         except RunFailure as failure:
             if not abort.started and abort.requested():
                 failure = abort.failure()
@@ -5760,37 +4935,14 @@ def main(argv=None) -> int:
     return 1  # A fault after library publication was diagnosed by the run guard.
 
 
-def _legacy_abbreviations(argv, legacy_long, all_long):
-    """argv (sys.argv[1:] when None) as a list, with every FORMERLY UNIQUE legacy long-option
-    prefix spelled in full. argparse accepts a prefix of a long option when exactly one option
-    begins with it; the selected-window flags (--report-policy, --window-start-ms, ...) make
-    some prefixes that were unique ambiguous (--r, --re and --rep for --repeats, --c for
-    --chart-tz, --w for --warmup), which would turn a working ordinary command line into an
-    argparse error. A token `--name[=value]` whose name is not itself an option of `all_long`
-    and is a prefix of exactly one option of `legacy_long` (the long options captured before
-    the new flags were added) becomes that option, `=value` kept exactly as written. A prefix
-    of several legacy options (ambiguous before, ambiguous still) and a prefix of none (an
-    abbreviation of a new flag, left to argparse) are not touched; neither is any token that
-    does not begin with `--`, any token after a bare `--`, or any value."""
-    tokens = list(sys.argv[1:] if argv is None else argv)
-    out = []
-    for index, token in enumerate(tokens):
-        if token == "--":
-            out.extend(tokens[index:])
-            break
-        if isinstance(token, str) and token.startswith("--"):
-            name, equals, value = token.partition("=")
-            if name not in all_long:
-                matches = [option for option in legacy_long if option.startswith(name)]
-                if len(matches) == 1:
-                    token = matches[0] + equals + value
-        out.append(token)
-    return out
-
-
-# Opt-in compatibility defaults; explicit values, including zero, always win.
-# The binder imports this table so both inventory readers use the same set.
-COMPAT_LIMITS = {"max_symbol_feeds": 256, "max_inventory_bytes": 8 * 1024 * 1024}
+def tv_compat_refusal(given):
+    """What to say to whoever still gives --tv-compat or PINEFORGE_TV_COMPAT, or None. It stood for
+    three limits at once, which have options of their own. The inventory binder says the same."""
+    name = "--tv-compat" if given else "PINEFORGE_TV_COMPAT"
+    if given or os.environ.get(name):
+        return (f"{name} is gone; give --max-symbol-feeds 256, --max-inventory-bytes 8388608 "
+                "and --limit-ta-lookback 15000 in its place")
+    return None
 
 
 def nonnegative_limit(value):
@@ -5806,10 +4958,13 @@ def nonnegative_limit(value):
 def _main(argv, binary_inputs) -> int:
     # Host startup only: freeze the profile before any library/handle/run.
     environment_profile = os.environ.get("PINEFORGE_RUN_JSON_PROFILE", "unjailed")
-    ap = _MetricsArgumentParser(description=__doc__,
+    ap = _ArgumentParser(description=__doc__, allow_abbrev=False,
                          formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--so",        type=Path, default=None, help="strategy.so path")
-    ap.add_argument("--ohlcv", type=Path, default=None, help="OHLCV CSV path")
+    ap.add_argument("--ohlcv", type=Path, default=None,
+                    help="OHLCV CSV path: timestamp (unix ms),open,high,low,close,volume, or "
+                         "TradingView's chart export (time in unix seconds or as a date with a "
+                         "time and an offset); without a volume column, volume is na")
     ap.add_argument("--inputs",    default="",
                     help='JSON object overriding input.*() values, e.g. \'{"Fast Length": "8"}\'')
     ap.add_argument("--overrides", default="",
@@ -5823,15 +4978,15 @@ def _main(argv, binary_inputs) -> int:
                          "rejects finer values via strategy_get_last_error.")
     ap.add_argument("--bar-magnifier", default="",
                     help="Enable intra-bar price-path sampling for stop/limit fills "
-                         "(true/false, default false).")
+                         "(true/false; empty = as the script declares).")
     ap.add_argument("--magnifier-samples", type=int, default=4,
                     help="Sub-bar sample count when --bar-magnifier=true (default 4).")
     ap.add_argument("--magnifier-dist", default="endpoints",
                     help="Sample distribution: uniform, cosine, triangle, "
                          "endpoints (default), front_loaded, back_loaded.")
     ap.add_argument("--generated-cpp", type=Path, default=None,
-                    help="Path to the compiled generated.cpp; hashed and parsed "
-                         "for the report fingerprint (strategy()/input() provenance).")
+                    help="Path to the compiled generated.cpp; its digest goes into "
+                         "the report fingerprint.")
     ap.add_argument("--transpiled", default="",
                     help="'true' if generated.cpp came from a .pine transpile this "
                          "run, 'false' if a user-supplied .cpp. Recorded in the "
@@ -5848,7 +5003,7 @@ def _main(argv, binary_inputs) -> int:
                          "Empty = engine UTC fast path.")
     ap.add_argument("--magnifier-volume-weighted", action="store_true",
                     help="Volume-weighted bar-magnifier sub-bar sampling; only effective "
-                         "with --bar-magnifier (strategy_set_magnifier_volume_weighted).")
+                         "when the magnifier runs (strategy_set_magnifier_volume_weighted).")
     ap.add_argument("--bench", action="store_true",
                     help="Timing mode: warm up, then time ONLY run_backtest_full over N "
                          "repeats; emit diagnostics.timing.samples_ns + diagnostics.throughput. "
@@ -5868,26 +5023,24 @@ def _main(argv, binary_inputs) -> int:
                     help="Record the library's outputs (a library compiled to record "
                          "them) and write them as the report's \"outputs\" block; see "
                          "build_outputs_block. A failure on a library that records none.")
-    # The long options of the command line BEFORE the selected-window flags below; see
-    # _legacy_abbreviations (the option strings of the parser, captured here and not typed out).
-    legacy_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
     ap.add_argument("--max-symbol-feeds", type=nonnegative_limit, default=None, metavar="N",
                     help="Maximum symbols and total extra feeds; unset or 0 = unlimited.")
     ap.add_argument("--max-inventory-bytes", type=nonnegative_limit, default=None, metavar="N",
                     help="Maximum request-feed inventory bytes; unset or 0 = unlimited.")
-    ap.add_argument("--tv-compat", action="store_true",
-                    dest="compat_limits", help="Use compatibility limits as defaults; explicit limits win.")
+    ap.add_argument("--tv-compat", action="store_true", help=argparse.SUPPRESS)
     ap.add_argument("--ohlcv-bin", type=Path, default=None,
                     help="pf_bar_t/v1 binary chart (or the symbol index chart); alternative to --ohlcv.")
     ap.add_argument("--verify-bin", choices=("full", "sidecar"), default="full",
                     help="Binary verification: full checks SHA-256; sidecar checks metadata. Both check order.")
     ap.add_argument("--report-sink", type=Path, default=None, metavar="PATH",
-                    help="Write the body run's pf-report-sink/v1 file to PATH and emit summary JSON.")
+                    help="Write the lists of the body run to the file PATH and emit summary JSON.")
     ap.add_argument("--report-sink-fd", type=int, default=None, metavar="N",
-                    help="Write pf-report-sink/v1 to inherited FIFO/AF_UNIX stream fd N; "
+                    help="Write the lists to inherited FIFO/AF_UNIX stream fd N; "
                          "emit summary JSON without report files and close N after capture.")
     ap.add_argument("--report-sink-format", type=int, choices=(1, 2), default=1,
-                    help="Sink wire format (default 1); format 2 requires the external transcoder.")
+                    help="What the sink gets: 1 (default) is text, one JSON line for each row "
+                         "(pf-report-sink/v1); 2 is a small binary result file with the report in it "
+                         "(suggested ending .pfr).")
     ap.add_argument("--report-replay", action="store_true",
                     help="Include authoritative settlement and equity replay operands.")
     ap.add_argument("--report-replay-sink", type=Path, default=None, metavar="PATH",
@@ -5904,11 +5057,11 @@ def _main(argv, binary_inputs) -> int:
                     help="selected-window/v1 opts into the selected-window report; absent = "
                          "the ordinary report, unchanged.")
     ap.add_argument("--window-start-ms", default=None,
-                    help="Selected window start T (unix ms, calendar-aligned).")
+                    help="Selected window start T (unix ms).")
     ap.add_argument("--window-end-ms", default=None,
-                    help="Selected window end E (unix ms, calendar-aligned), T < E.")
+                    help="Selected window end E (unix ms), T < E.")
     ap.add_argument("--preroll-bars", default=None,
-                    help="Requested pre-roll N in script bars (0..5000).")
+                    help="Requested pre-roll N in script bars, zero or more.")
     ap.add_argument("--fed-start-ms", default=None,
                     help="Frozen start F of the supplied primary feed (unix ms), F <= T.")
     ap.add_argument("--capabilities-json", action="store_true",
@@ -5921,8 +5074,8 @@ def _main(argv, binary_inputs) -> int:
                     help="N >= 3: an inherited AF_UNIX SOCK_STREAM descriptor that receives "
                          "the run's phase records (phase transport v1).")
     ap.add_argument("--request-feed-inventory", type=Path, default=None,
-                    help="The request-feed inventory bound to --so; read only by a "
-                         "selected-window request, for its admission.")
+                    help="Accepted and not read: a selected window works with every "
+                         "request.")
     ap.add_argument("--report-shape", default=None,
                     help="This build offers full/v1 only, for selected-window requests.")
     ap.add_argument("--curve-point-budget", default=None,
@@ -5930,28 +5083,17 @@ def _main(argv, binary_inputs) -> int:
                          "does not offer.")
     ap.add_argument("--results-digest", default=None,
                     help="Refused: this build offers no results digest.")
-    # Preserve selected-window prefixes too: --p formerly meant --preroll-bars.
-    pre_profile_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
     ap.add_argument("--profile", choices=("unjailed", "jailed"), default=environment_profile,
                     help="Host profile (default: PINEFORGE_RUN_JSON_PROFILE or unjailed). "
                          "jailed requires bounded scratch tables and the inherited arena; only an explicit "
                          "--report-sink-fd enables a sink, and --report-sink paths are refused.")
-    ap.add_argument("--report-mode", choices=("FULL", "SUMMARY_ONLY", "STREAMED"), default=None,
-                    help="FULL uses the legacy report route, identical to omitting this option. "
-                         "SUMMARY_ONLY and STREAMED require a pineforge-report/v1 provider "
-                         "bridge and are refused before execution by this host.")
-    pre_metrics_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
-    ap._legacy_usage = ap.format_usage()
-    ap.add_argument("--metrics-only", nargs="?", const="auto", choices=("auto", "legacy"),
+    ap.add_argument("--metrics-only", nargs="?", const="auto", choices=("auto",),
                     default=None, help="Omit trade/curve arrays and volatile counters; bare = auto.")
     ap.add_argument("--limit-live-order-ids", dest="live_order_ids_limit", type=_live_order_ids_count,
                     default=None, metavar="N",
                     help="Jailed profile: maximum simultaneously active order IDs. Zero removes "
                          "the separate live limit; omission uses the loaded library's default.")
-    all_long = tuple(s for s in ap._option_string_actions if s.startswith("--"))
-    argv = _legacy_abbreviations(argv, legacy_long, all_long)
-    argv = _legacy_abbreviations(argv, pre_profile_long, all_long)
-    argv = _legacy_abbreviations(argv, pre_metrics_long, all_long)
+    argv = list(sys.argv[1:] if argv is None else argv)
     if not argv:
         ap.error("the following arguments are required: --so, --ohlcv")
     args = _parse_output_series_limit(ap, argv)
@@ -5960,10 +5102,9 @@ def _main(argv, binary_inputs) -> int:
             raise _request_invalid(
                 "--aux-security-feed and --aux-security-input-tf must be set together",
                 "arguments", exit_status=2)
-    if args.compat_limits:
-        for name, limit in COMPAT_LIMITS.items():
-            if getattr(args, name) is None:
-                setattr(args, name, limit)
+    refusal = tv_compat_refusal(args.tv_compat)
+    if refusal:
+        raise _request_invalid("error: " + refusal, "arguments", exit_status=2)
     if args.profile not in ("unjailed", "jailed"):
         raise _request_invalid("PINEFORGE_RUN_JSON_PROFILE must be unjailed or jailed", "arguments")
     if args.live_order_ids_limit is not None and args.profile != "jailed":
@@ -5971,23 +5112,12 @@ def _main(argv, binary_inputs) -> int:
     missing = []
     if args.so is None:
         missing.append("--so")
-    if (not args.capabilities_json and args.ohlcv is None
+    if (not args.capabilities_json and not args.memory_plan and args.ohlcv is None
             and args.ohlcv_bin is None and args.symbol_feeds is None):
         missing.append("--ohlcv")
     if missing:
         ap.error("the following arguments are required: " + ", ".join(missing))
     _validate_metrics_only_options(args)
-    if args.report_mode in ("SUMMARY_ONLY", "STREAMED"):
-        # report_mode.h declares data, not a C provider bridge. This ctypes
-        # host has only the legacy run/report API; neither ABI 4 nor the v1
-        # sink is an envelope capability (o1-report-contract.md, transport).
-        # Refuse unsupported envelope modes before feeds, libraries, handles
-        # or callbacks. Explicit FULL falls through to the same legacy path
-        # as an omitted option.
-        raise RunFailure(f"unsupported report mode: {args.report_mode} "
-                         "(no pineforge-report/v1 provider bridge for this host)",
-                         "report_mode_unsupported",
-                         {"mode": args.report_mode, "contract": "pineforge-report/v1"})
     _refuse_jailed_path_sink(args)
     if args.capabilities_json:
         if args.report_sink_fd is not None:
@@ -6012,8 +5142,6 @@ def _main(argv, binary_inputs) -> int:
     if abort is not None:
         abort.check_before_start()
     selected = _selected_requested(args)
-    if selected and args.ohlcv_bin is not None:
-        raise _request_invalid("error: selected-window mode requires a CSV chart", "ohlcv_bin")
     if (selected or args.report_shape is not None or args.curve_point_budget is not None
             or args.results_digest is not None):
         import selected_window_report
@@ -6026,7 +5154,7 @@ def _main(argv, binary_inputs) -> int:
     input_tf  = _utf8_option(args.input_tf.strip(), "--input-tf")
     script_tf = _utf8_option(args.script_tf.strip(), "--script-tf")
     _utf8_option(args.chart_tz, "--chart-tz")  # the setter takes it as UTF-8
-    bar_magnifier = 1 if parse_bool(args.bar_magnifier) else 0
+    bar_magnifier = int(parse_bool(args.bar_magnifier)) if args.bar_magnifier.strip() else None
     magnifier_samples = max(2, int(args.magnifier_samples))
     magnifier_dist = parse_magnifier_dist(args.magnifier_dist)
 
@@ -6035,18 +5163,13 @@ def _main(argv, binary_inputs) -> int:
                              magnifier_samples, magnifier_dist, binary_inputs)
 
     _resolve_chart_source(args)
-
+    _plan_memory(args, inputs, overrides, bar_magnifier, magnifier_samples)
     # Ordinary mode. --run-phase-fd alone adds the run's phase records (preflight, execution,
     # result_assembly through the engine's observer, serialization, completed after the
     # flush); the report and every other output are unchanged. None without the flag.
     phases = _open_phases(args.run_phase_fd, always=False)
     _advance(phases, "preflight")
-    if args.ohlcv_bin is not None:
-        chart = binary_inputs.enter_context(load_bars_bin(args.ohlcv_bin, verify_bin=args.verify_bin))
-        n, source_feed_sha256 = chart["n"], chart["source_values_sha256"]
-    else:
-        csv_bars, n, source_feed_sha256 = load_bars(args.ohlcv)
-        chart = {"bars": csv_bars}
+    chart, n, source_feed_sha256 = _load_chart(args, binary_inputs)
     if n == 0:
         raise _bars_unreadable(f"--ohlcv: {args.ohlcv}: no bars", "empty")
     first_ts, last_ts = chart["bars"][0].timestamp, chart["bars"][n - 1].timestamp
@@ -6060,24 +5183,26 @@ def _main(argv, binary_inputs) -> int:
         require_outputs(lib)
 
     # Volume-weighted magnifier only meaningful when the magnifier is on.
-    vw_on = bool(args.magnifier_volume_weighted) and bar_magnifier == 1
+    bar_magnifier, vw_on = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
 
     # The metadata the last _make_state() applied (the body run's), for
     # applied_runtime["syminfo"]; {} when none.
     syminfo_applied: dict = {}
+    price_step_named = False  # by the --syminfo file
     # Request feeds, read once before the first state (None without
     # --symbol-feeds).
     symbol_feeds = None
     aux_feed = (_AuxSecurityFeed(lib, args.aux_security_feed, args.aux_security_input_tf)
                 if args.aux_security_feed else None)
     metrics = _MetricsOnlyRun(lib, args, checked) if args.metrics_only is not None else None
+    if args.report_sink_format == 2:
+        args._sink_origin = _result_origin(args, source_feed_sha256)
     def _make_state(*, body=False, metrics_legacy=False):
         """Fully configure a fresh handle outside the timed run_backtest_full call.
         Match the validation harness's setup and free a state whose
         configuration fails before propagating its failure."""
-        nonlocal syminfo_applied
-        st = _create_strategy_with_ta_lookback(
-            lib, checked, args)
+        nonlocal syminfo_applied, price_step_named
+        st = _create_strategy_with_ta_lookback(lib, checked, args)
         sink = None
         try:
             _apply_memory_limit(lib, st, args)
@@ -6085,8 +5210,9 @@ def _main(argv, binary_inputs) -> int:
             if args.syminfo:
                 r = (metrics.apply_syminfo(st) if metrics is not None
                      else apply_syminfo(lib, st, args.syminfo))
+                price_step_named = getattr(r, "names_price_step", False)
                 syminfo_applied = series_origin_echo(
-                    r if isinstance(r, dict) else {}, first_ts)
+                    dict(r) if isinstance(r, dict) else {}, first_ts)
             if symbol_feeds:
                 install_symbol_feeds(lib, st, symbol_feeds)
             if args.trade_start_ms is not None and hasattr(lib, "strategy_set_trade_start_time"):
@@ -6102,6 +5228,7 @@ def _main(argv, binary_inputs) -> int:
             if args.profile == "jailed":
                 apply_scratch_tables(lib, st, default_scratch_manifest(n), args.live_order_ids_limit)
                 args._scratch_arena_admitted = _require_jailed_arena(lib, st)
+            # The report sink comes last, on a strategy that is configured in full.
             sink = _new_report_sink(lib, st, args, body=body)
             if body and (getattr(args, "report_replay", False)
                          or getattr(args, "report_replay_sink", None)):
@@ -6121,7 +5248,7 @@ def _main(argv, binary_inputs) -> int:
     def _run(st, rep):
         if abort is not None:
             abort.begin_call()
-        lib.run_backtest_full(
+        _in_container(lib)(
             st, chart["bars"], n,
             input_tf, script_tf,
             bar_magnifier, magnifier_samples, magnifier_dist,
@@ -6166,7 +5293,7 @@ def _main(argv, binary_inputs) -> int:
 
     # --- Body run: one configured run for trades / metrics / diagnostics. ---
     report = ReportC()
-    binding = None
+    binding = buffer = None
     state, sink = _make_state(body=True)
     if metrics is not None:
         metrics.own(state, sink, report)
@@ -6185,7 +5312,7 @@ def _main(argv, binary_inputs) -> int:
         elapsed = time.time() - started
         if binding is not None:
             binding.raise_if_failed()  # the callback's exception, before any report access
-        failure = metrics.failure if metrics is not None else run_failure(lib, state)
+        failure = _noted_failure(lib, state, report, metrics)
         if failure is not None:
             # Phase transport classifies failures after the acknowledged boundary.
             if getattr(sink, "fd_mode", False):
@@ -6202,6 +5329,7 @@ def _main(argv, binary_inputs) -> int:
                 raise _bars_unreadable(
                     f"--ohlcv: {args.ohlcv}: timestamp {ts} is out of the calendar's range",
                     "value") from None
+        price_step = _price_step_note(lib, price_step_named, chart["bars"], n)
         applied_runtime = {
             "input_tf":           input_tf.decode() if input_tf else "",
             "script_tf":          script_tf.decode() if script_tf else "",
@@ -6214,7 +5342,7 @@ def _main(argv, binary_inputs) -> int:
             "magnifier_dist":     args.magnifier_dist.strip().lower() or "endpoints",
             "magnifier_volume_weighted": vw_on,
             "trade_start_ms":     args.trade_start_ms,
-            "chart_tz":           args.chart_tz or "",
+            "chart_tz":           args.chart_tz or "", **_list_limits(args, settings_receipt),
         }
         if syminfo_applied:
             applied_runtime["syminfo"] = syminfo_applied
@@ -6251,9 +5379,11 @@ def _main(argv, binary_inputs) -> int:
             metrics.add_annualization(out)
         if sink is None:
             _validate_report_result(out)
+        _add_price_step_note(out["diagnostics"], price_step)
         _add_scratch_arena_diagnostics(lib, out["diagnostics"], args)
         _add_cache_diagnostics(lib, state, out["diagnostics"])
-        _add_run_warnings(lib, state, out["diagnostics"])
+        _add_run_warnings(lib, state, out["diagnostics"], output_files or binary_inputs, args, sink)
+        _add_notes(out["diagnostics"], chart["bars"], n)
         if timing is not None:
             out["diagnostics"]["timing"] = timing
             out["diagnostics"]["throughput"] = _throughput_block(
@@ -6262,7 +5392,6 @@ def _main(argv, binary_inputs) -> int:
         if outputs_block is not None:
             out["outputs"] = outputs_block
         try:
-            # The release reader owns declarations; provenance takes the file digest.
             provenance = build_provenance(
                 engine_version(lib),
                 None,
@@ -6273,23 +5402,18 @@ def _main(argv, binary_inputs) -> int:
                 source_feed_sha256=source_feed_sha256,
             )
             provenance["codegen"]["generated_cpp_sha256"] = (
-                (metrics.cpp_digest if metrics is not None else _sha256_file(args.generated_cpp))
-                if args.generated_cpp else None)
-            cpp_text = metrics.cpp_source() if metrics is not None else ""
-            if args.generated_cpp and metrics is None:
-                with open(args.generated_cpp, encoding="utf-8", errors="replace") as source:
-                    cpp_text = source.read()
-            provenance = normalize_release_provenance(
-                provenance, cpp_text, settings_receipt, checked)
+                metrics.generated_cpp_sha256() if metrics is not None
+                else _script_sha256(args))
+            provenance = normalize_release_provenance(provenance, settings_receipt, checked)
             out["fingerprint"] = build_fingerprint(provenance)
-        except Exception:
-            out["fingerprint"] = None
+        except Exception as error:
+            out["fingerprint"] = _unless_memory(error, None)
         if metrics is not None:
             _metrics_only_document(out)
         _advance(phases, "serialization")  # phase records only: the report gains no field
-        # Serialize whole before publishing any byte.
+        # Whatever refuses the document does it here, before any byte is published.
         try:
-            buffer = _prepare_report_json(out, binary_inputs, args, sink)
+            buffer = _prepare_report_json(_noted_trades(out), binary_inputs, args, sink)
         except ValueError as error:
             # Match only the encoder's allow_nan=False refusal.
             if (_boundary_phase(phases) is None and str(error) in (
@@ -6304,6 +5428,8 @@ def _main(argv, binary_inputs) -> int:
             raise
         if output_files is not None:
             output_files.close()  # detect column close errors before report publication
+        if getattr(sink, "blocks", False):
+            _finish_result_file(sink, buffer)
     except Exception as error:
         # Preserve classification outside phase transport.
         classified = _post_boundary_failure(error, phases)
@@ -6312,13 +5438,11 @@ def _main(argv, binary_inputs) -> int:
         raise classified from error
     finally:
         detach_error = _detach_observer(binding)  # None without --run-phase-fd
-        if metrics is None:
-            _free_sink_run(lib, state, report, sink)
-        else:
-            metrics.close()
+        _free_after_report(buffer, metrics.close if metrics is not None else
+                           lambda: _free_sink_run(lib, state, report, sink))
         if detach_error is not None and sys.exc_info()[1] is None:
             raise _typed_failure(detach_error) or detach_error
-    status = _write_report(buffer, phases)
+    status = _write_report(_fits_container(buffer), phases)
     if status:
         return status
     if phases is not None:
@@ -6346,6 +5470,18 @@ class ReportSinkFdC(ctypes.Structure):
     """Exact native-aligned pf_report_sink_fd_v1; the engine borrows fd."""
     _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
                 ("fd", ctypes.c_int), ("run_id", ctypes.c_char_p)]
+
+
+class ReportSinkBlocksC(ctypes.Structure):
+    """Exact pf_report_sink_blocks_v1, for a result file; the setter takes its first member."""
+    _fields_ = [("sink", ReportSinkC), ("origin", ctypes.c_char_p),
+                ("more", ctypes.c_uint32), ("reserved", ctypes.c_uint32)]
+
+
+class ReportSinkFdBlocksC(ctypes.Structure):
+    """Exact pf_report_sink_fd_blocks_v1, the same for a stream."""
+    _fields_ = [("sink", ReportSinkFdC), ("origin", ctypes.c_char_p),
+                ("more", ctypes.c_uint32), ("reserved", ctypes.c_uint32)]
 
 
 class ReportSinkReceiptC(ctypes.Structure):
@@ -6435,15 +5571,55 @@ def _add_cache_diagnostics(lib, state, diagnostics):
         diagnostics["allocation_bypass_count"] = bypasses.value
 
 
-def _add_run_warnings(lib, state, diagnostics):
+# The warnings that a day or its hours are wrong or were not told. The screen has them, too, in the
+# engine's own words (docs/pages/report-schema.md). runner/batch_report.cpp has the same list.
+_DAY_WARNINGS = frozenset((
+    "bars_on_unnamed_day", "bars_outside_named_hours", "bars_stamped_at_their_end", "chart_bars_stamped_ahead",
+    "days_cut_elsewhere", "days_stamped_at_a_close", "exchange_bars_stamped_at_a_close",
+    "other_symbol_beside_daily_bars", "other_symbol_beside_unlisted_day", "other_symbol_stamped_early",
+    "other_symbol_stamped_late", "weekday_without_bars_counted", "whole_session_on_day_off"))
+
+
+def _say_day_warnings(warnings):
+    for warning in warnings:
+        code, args = warning["code"], warning["args"]
+        if code not in _DAY_WARNINGS or not isinstance(args.get("hint"), str):
+            continue
+        facts = ", ".join(
+            f"{name}: {json.dumps(value)[1:-1] if isinstance(value, str) else value}"
+            for name, value in args.items() if name != "hint" and type(value) in (str, int))
+        with suppress(OSError, ValueError):  # a closed screen does not end the run
+            sys.stderr.write(f"warning: {code}: {args['hint']}" + (f" ({facts})" if facts else "") + "\n")
+            sys.stderr.flush()
+
+
+def _add_run_warnings(lib, state, diagnostics, resources, args, sink):
     # Read after report assembly, while the strategy still owns the text.
     # Warnings belong only to diagnostics, outside sink records and fingerprints.
-    getter = getattr(lib, "strategy_get_run_warnings", None)
-    if getter is None:
+    if not hasattr(lib, "strategy_get_run_warnings"):
         return
-    warnings = _engine_warnings(getter(state))
+
+    def new_column(number):
+        # A long list waits beside the report's own file; the jailed and fd
+        # routes may not create one, so there it stays with the engine.
+        if args.profile == "jailed" or getattr(sink, "fd_mode", False):
+            return _EngineList(lib, state, number)
+        resources._window_budget = _artifact_windows(resources if sink is None else sink)
+        return _JSONColumn(resources, args.spill_dir if sink is None else sink.directory)
+
+    warnings = _engine_warnings(lib, state, new_column)
     if warnings:
         diagnostics["warnings"] = warnings
+        _say_day_warnings(warnings)
+
+
+def _add_notes(diagnostics, bars, count):
+    """What the reader of a report has to know about its chart, in plain words. A bar with a
+    volume ends the look, so a chart that has one costs nothing."""
+    if count and all(math.isnan(bars[i].volume) for i in range(count)):
+        diagnostics["notes"] = [
+            "the chart's file has no volume; volume is na on every bar. "
+            "TradingView writes it only when the volume is shown on the chart."]
 
 
 def _refuse_jailed_path_sink(args):
@@ -6476,6 +5652,7 @@ def _require_jailed_arena(lib, state):
 def _validate_sink_options(args):
     # A refused value keeps the generic "arguments" option; an argparse refusal names the flag.
     _refuse_jailed_path_sink(args)
+    _refuse_memory_files(args)
     fd = args.report_sink_fd
     if fd is not None:
         if fd < 3 or fd > (1 << (ctypes.sizeof(ctypes.c_int) * 8 - 1)) - 1:
@@ -6500,10 +5677,9 @@ def _validate_sink_options(args):
                 and int(args.run_phase_fd) == fd):
             raise _request_invalid("error: --report-sink-fd and --run-phase-fd require "
                                    "different descriptors", "arguments", exit_status=2)
-    if args.report_sink_format == 2:
-        raise _request_invalid("error: --report-sink-format 2 uses the external transcoder; "
-                               "the jailed --report-sink-fd route writes format 1",
-                               "arguments", exit_status=2)
+    if args.report_sink_format == 2 and args.report_sink is None and fd is None:
+        raise _request_invalid("error: --report-sink-format 2 requires --report-sink PATH or "
+                               "--report-sink-fd N", "arguments", exit_status=2)
     # Reject C-string truncation and non-UTF-8 argv before loading a library.
     for name in ("report_sink", "run_id", "spill_dir"):
         value = getattr(args, name)
@@ -6519,10 +5695,26 @@ def _validate_sink_options(args):
             raise _request_invalid(f"error: {label} must not contain NUL", "arguments")
 
 
+def _script_sha256(args):
+    """The check sum of the generated source, read once for a run; None without the file."""
+    if not hasattr(args, "_script_digest"):
+        args._script_digest = _generated_cpp_sha256(args.generated_cpp)
+    return args._script_digest
+
+
+def _result_origin(args, source_feed_sha256):
+    """Where a run comes from, for the head of its result file: two objects of its fingerprint."""
+    known = build_provenance({}, None, parse_bool(args.transpiled), {}, {}, None,
+                             source_feed_sha256=source_feed_sha256)
+    known["codegen"]["generated_cpp_sha256"] = _script_sha256(args)
+    return json.dumps({name: known[name] for name in ("codegen", "feed")}, separators=(",", ":"))
+
+
 def _new_report_sink(lib, state, args, *, body=True):
     _refuse_jailed_path_sink(args)
     _validate_metrics_only_options(args)
     jailed = getattr(args, "profile", "unjailed") == "jailed"
+    origin = getattr(args, "_sink_origin", None)  # only a result file has one
     if getattr(args, "report_sink_fd", None) is not None:
         names = ("pf_report_sink_version", "strategy_set_report_sink_fd_v1",
                  "strategy_report_sink_receipt_v1", "strategy_report_sink_summary_v1",
@@ -6538,7 +5730,7 @@ def _new_report_sink(lib, state, args, *, body=True):
             else _InheritedSinkFd(args.report_sink_fd))
         return _FdReportSink(lib, state, fd=args.report_sink_fd,
                              run_id=getattr(args, "run_id", ""),
-                             owner=args._sink_fd_owner)
+                             owner=args._sink_fd_owner, origin=origin)
     if jailed or getattr(args, "metrics_only", None) is not None:
         return None
     names = ("pf_report_sink_version", "strategy_set_report_sink_v1",
@@ -6557,9 +5749,31 @@ def _new_report_sink(lib, state, args, *, body=True):
         raise RunFailure("the supervised internal sink handoff is unavailable",
                          "run_isolation_unavailable", {"reason": "descriptor"})
     # Only the body run may create/truncate the caller's sink.
-    return _ReportSink(lib, state, directory=getattr(args, "spill_dir", None),
-                       run_id=getattr(args, "run_id", ""),
-                       path=getattr(args, "report_sink", None) if body else None)
+    kind = _ReportSink if origin is None else _ResultFileSink
+    return kind(lib, state, directory=getattr(args, "spill_dir", None),
+                run_id=getattr(args, "run_id", ""),
+                path=getattr(args, "report_sink", None) if body else None, origin=origin)
+
+
+def _refuses_sink(install, state, lines, blocks_type, origin):
+    """Whether the library refuses this sink. For a result file it gets the larger descriptor,
+    and a library that takes only this one was compiled before there was such a file."""
+    if origin is None:
+        return install(state, ctypes.byref(lines)) != 0
+    blocks = blocks_type(lines, origin.encode("utf-8"), 1, 0)
+    blocks.sink.struct_size, blocks.sink.version = ctypes.sizeof(blocks), 2
+    if install(state, ctypes.byref(blocks.sink)) == 0:
+        return False
+    if install(state, ctypes.byref(lines)) == 0:
+        raise StrategyLibraryError(
+            "the strategy library only knows the text form of a report sink; compile it again "
+            "with this engine to use --report-sink-format 2", {"reason": "abi_mismatch"})
+    return True
+
+
+def _rows_elsewhere(sink):
+    """The rows went to a descriptor or into a result file: nobody here reads them."""
+    return getattr(sink, "fd_mode", False) or getattr(sink, "blocks", False)
 
 
 class _InheritedSinkFd:
@@ -6584,17 +5798,19 @@ class _FdReportSink:
 
     fd_mode, named = True, True
 
-    def __init__(self, lib, state, *, fd, run_id, owner=None):
+    def __init__(self, lib, state, *, fd, run_id, owner=None, origin=None):
         self.fd = fd
         self._owner = owner if owner is not None else _InheritedSinkFd(fd)
         self.run_id = run_id
+        self.blocks = origin is not None
         self.counts = {}
         self.summary = None
         self.diagnostics = None
         try:
             descriptor = ReportSinkFdC(ctypes.sizeof(ReportSinkFdC), 1, fd,
                                        run_id.encode("utf-8"))
-            if lib.strategy_set_report_sink_fd_v1(state, ctypes.byref(descriptor)) != 0:
+            if _refuses_sink(lib.strategy_set_report_sink_fd_v1, state, descriptor,
+                             ReportSinkFdBlocksC, origin):
                 failure = run_failure(lib, state)
                 if failure is not None and failure[1]:
                     raise RunFailure(*failure)
@@ -6626,9 +5842,9 @@ class _FdReportSink:
                 or summary.count_t != counts["T"]
                 or int(report.total_trades) != counts["T"]
                 or not 0 <= summary.open_count <= counts["T"]
-                or int(report.metrics.all.num_trades) != counts["T"] - summary.open_count
+                or report.metrics.all.num_trades not in (counts["T"], counts["T"] - summary.open_count)
                 or summary.wins < 0 or summary.losses < 0
-                or summary.wins + summary.losses > counts["T"] - summary.open_count):
+                or summary.wins + summary.losses > report.metrics.all.num_trades):
             raise _engine_invariant("the report sink summary differs from its engine receipt")
         diagnostics = ReportSinkDiagnosticsC()
         diagnostics.struct_size, diagnostics.version = ctypes.sizeof(diagnostics), 1
@@ -6638,7 +5854,10 @@ class _FdReportSink:
                 or (diagnostics.count_e and diagnostics.last.time_ms < diagnostics.first.time_ms)):
             raise _engine_invariant("the report sink diagnostics differ from its engine receipt")
         self.counts, self.summary, self.diagnostics = counts, summary, diagnostics
-        if self._owner is _SUPERVISED_NATIVE_SINK_OWNER:
+        if self.blocks:
+            # It stays open for the report: _finish_result_file.
+            self.reference = _result_reference(self, receipt)
+        elif self._owner is _SUPERVISED_NATIVE_SINK_OWNER:
             # The engine borrows K. Receipt checks finish capture; EOF must
             # precede candidate serialization and final strategy cleanup.
             self.close()
@@ -6650,6 +5869,33 @@ class _FdReportSink:
 
 
 _MEMORY_FILESYSTEM_TYPES = {0x01021994: "tmpfs", 0x858458f6: "ramfs"}
+# --work-files memory, or this variable, keeps the work files of a run in memory. The engine reads
+# the variable too. The system lists such a file under this name
+# (include/pineforge/detail/work_files.hpp). It is in no folder. Here it is found under its number
+# while it is open, and no other file can be made here: a strategy library that does not know the
+# setting fails and writes nothing to a disk.
+_WORK_PLACE_VARIABLE = "PINEFORGE_WORK_FILES"
+_MEMORY_FILE = "pineforge-work"
+_OPEN_FILES = "/proc/self/fd"
+
+
+def _keeps_files_in_memory():
+    return os.environ.get(_WORK_PLACE_VARIABLE) == "memory"
+
+
+def _memory_file():
+    """The descriptor of a new file in memory, which lasts while it is open. Some builds of Python
+    leave the call out."""
+    create = getattr(os, "memfd_create", None)
+    if create is not None:
+        return create(_MEMORY_FILE)
+    libc = ctypes.CDLL(None, use_errno=True)
+    fd = (libc.memfd_create(_MEMORY_FILE.encode("ascii"), 1)  # MFD_CLOEXEC
+          if hasattr(libc, "memfd_create") else -1)
+    if fd < 0:
+        number = ctypes.get_errno() or errno.ENOTSUP
+        raise OSError(number, os.strerror(number))
+    return fd
 
 
 def _filesystem_type(fd, libc=None):
@@ -6668,6 +5914,8 @@ def _filesystem_type(fd, libc=None):
 
 def _disk_report_directory(directory=None):
     """Pass explicit backing to the engine; select disk backing only by default."""
+    if _keeps_files_in_memory():
+        return _OPEN_FILES
     if directory is not None:
         return os.path.abspath(os.fspath(directory))
     failures = []
@@ -7149,6 +6397,32 @@ class _FusedOutputState:
         except Exception as error:
             self.remember(error)
 
+    def lists(self, places):
+        """For the library: which value of every O line goes to which column, and room for each in
+        a new one of ``places``. Lines that go nowhere are counted by their row numbers."""
+        values = [(0, 0)]
+        if not self.named and self.failure is None:
+            values = [(1, 0), (2, 0)] + [
+                (3 + entry["slot"], entry.get("encoding") == "rgba-u32") for entry in self.entries]
+        room = max(_ROWS_ROOM // len(values), 64)
+        places.append(ctypes.create_string_buffer(room * len(values)))
+        start = ctypes.addressof(places[-1])
+        return (ReportListC * len(values))(*(
+            ReportListC(value, whole, start + number * room, room)
+            for number, (value, whole) in enumerate(values)))
+
+    def take(self, lists, rows):
+        """The values of so many O lines, as append() would add them."""
+        self.expected_row += rows
+        if self.named or self.failure is not None:
+            return
+        try:
+            for column, values in zip((self.opens, self.closes, *self.columns), lists):
+                column.append_ascii(ctypes.string_at(values.text, values.text_size - 1), row_count=rows)
+                column._flush_ascii()
+        except Exception as error:
+            self.remember(error)
+
 
 # The compact encoder's settings are fixed; each encode owns its row state.
 _encode_trade = json.JSONEncoder(separators=(",", ":"), allow_nan=False).encode
@@ -7168,8 +6442,10 @@ class _ReportSink:
     """
 
     fd_mode = False
+    memory_fd = None  # keeps a temporary sink that lies in memory
+    replay = None  # the _ReplayCapture of the run, if it has one
 
-    def __init__(self, lib, state, *, directory=None, run_id="", path=None):
+    def __init__(self, lib, state, *, directory=None, run_id="", path=None, origin=None):
         self.directory = _disk_report_directory(directory)
         self.header, self.counts, self.sha256 = {}, {}, ""
         self._identity = None
@@ -7187,18 +6463,23 @@ class _ReportSink:
             self.path = os.fspath(path)
         else:
             try:
-                handle, path = tempfile.mkstemp(prefix="pineforge-report-sink-", suffix=".sink",
-                                                dir=self.directory)
+                if self.directory == _OPEN_FILES:
+                    self.memory_fd = _memory_file()
+                    path = f"{_OPEN_FILES}/{self.memory_fd}"
+                else:
+                    handle, path = tempfile.mkstemp(prefix="pineforge-report-sink-", suffix=".sink",
+                                                    dir=self.directory)
             except OSError as error:
                 raise RunFailure("report sink open failed", "report_sink_failed",
                                  {"reason": "sink_io"}) from error
             self.path = os.path.abspath(path)
         try:
-            if not self.named:
+            if not self.named and self.memory_fd is None:
                 os.close(handle)  # the engine and every reader open the path themselves
-            descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(self.path),
+            descriptor = ReportSinkC(ctypes.sizeof(ReportSinkC), 1, os.fsencode(_own_file(self.path)),
                                      run_id.encode("utf-8"), os.fsencode(self.directory))
-            if lib.strategy_set_report_sink_v1(state, ctypes.byref(descriptor)) != 0:
+            if _refuses_sink(lib.strategy_set_report_sink_v1, state, descriptor,
+                             ReportSinkBlocksC, origin):
                 failure = run_failure(lib, state)
                 recorded = engine_failure_code(lib, state)
                 if failure is not None and recorded is not None and recorded[0]:
@@ -7375,17 +6656,17 @@ class _ReportSink:
             raise SinkFormatError(
                 f"line {reader._line_number}: {error}") from error
 
-    def _verify_fused(self, lib, state, report):
+    def _verify_fused(self, lib, state, report, rows=None):
         from pf_sink import SinkFormatError
-        diagnostics = _SinkReportDiagnostics()
+        diagnostics = _SinkReportDiagnostics() if rows is None else rows
         summary = summary_failure = None
         try:
             with _open_uncached_sink(self.path) as reader:
                 self.header, self.counts = reader.header, reader.counts
+                trades = diagnostics.trades(reader, sink=self)  # can refuse the file, so before a column is opened
                 self._prepare_fused_artifacts(lib, state)
-                trades = diagnostics.trades(reader, sink=self)
                 try:
-                    summary = _sink_summary(report, self, records=trades)
+                    summary = _sink_summary(report, self if rows is None else rows, records=trades)
                 except RunFailure as error:
                     # Keep strict/trailer/receipt/identity refusals ahead of
                     # deferred result checks, and do not retain fold frames.
@@ -7432,7 +6713,7 @@ class _ReportSink:
         if not getattr(self, "_fused_pass", False):
             return self._verify_legacy(lib, state, report)
         try:
-            return self._verify_fused(lib, state, report)
+            return _take_engine_rows(self, lib, state, report) or self._verify_fused(lib, state, report)
         except BaseException:
             # Verification selected its refusal before artifact cleanup. A
             # failing auxiliary close must not replace that exception.
@@ -7641,7 +6922,9 @@ class _ReportSink:
                     raise
             finally:
                 try:
-                    if not self.named and not self.keep:
+                    if self.memory_fd is not None:
+                        os.close(self.memory_fd)
+                    elif not self.named and not self.keep:
                         try:
                             os.unlink(self.path)
                         except FileNotFoundError:
@@ -7652,6 +6935,142 @@ class _ReportSink:
 
 # The harness uses the temporary-only spelling with no caller-owned path.
 _TemporaryReportSink = _ReportSink
+
+
+class _ResultFileSink(_ReportSink):
+    """A result file with a path. As with a descriptor, the sums come from the engine's receipts."""
+
+    blocks = True
+    verify = _FdReportSink.verify
+
+
+# The tables of a result file in its order: name, tag of its count in the receipt, and the number in
+# the receipt's reserved[0] that says whether the file has it (0 where every file does).
+_RESULT_TABLES = (("equity", "E", 0), ("trades", "T", 0), ("series", "O", 1), ("events", "V", 1),
+                  ("constant", "K", 1), ("trace", "X", 2), ("hashes", "H", 4))
+
+
+def _result_reference(sink, receipt):
+    """What the report says about its result file."""
+    has = receipt.reserved[0]
+    if has > 7 or any(sink.counts[tag] for _, tag, number in _RESULT_TABLES
+                      if number and not has & number):
+        raise _engine_invariant(
+            "the report sink receipt counts rows of tables that it does not name")
+    return {
+        **({} if sink.fd_mode else {"path": sink.path}),
+        "schema": "pineforge-result",
+        "version": 1,
+        "run_id": sink.run_id,
+        "counts": {name: sink.counts[tag] for name, tag, number in _RESULT_TABLES
+                   if not number or has & number},
+        "sha256": receipt.sha256_hex.decode("ascii"),
+    }
+
+
+# What begins a block of a result file that has no columns: magic, version, flags, bytes of this
+# head and of the whole block, rows, kind, columns, 0.
+_RESULT_BLOCK = struct.Struct("<8sHHIQQ8sII")
+
+
+def _result_block(kind, content):
+    return _RESULT_BLOCK.pack(b"PFRESULT", 1, 0, _RESULT_BLOCK.size, _RESULT_BLOCK.size + content,
+                              1, kind, 0, 0)
+
+
+def _sink_failure(what, error):
+    """The words of the library for its part of a sink."""
+    return RunFailure(
+        f"report sink {what}: {os.strerror(error.errno)}", "report_sink_failed",
+        {"reason": "sink_peer_closed" if error.errno in (errno.EPIPE, errno.ECONNRESET)
+         else "sink_io"})
+
+
+class _NextResultPart:
+    """What a result file gets behind an end block. The next check sum covers that block's own one too."""
+
+    def __init__(self, fd, sha256):
+        self.fd, self.digest = fd, hashlib.sha256(bytes.fromhex(sha256))
+
+    def add(self, data):
+        self.digest.update(data)
+        self._write(data)
+
+    def add_sum(self):
+        self._write(self.digest.digest())
+
+    def _write(self, data):
+        rest = memoryview(data)
+        while rest:
+            try:
+                written = _write_in_time(self.fd, rest)
+                if not written:
+                    raise OSError(errno.EIO, os.strerror(errno.EIO))
+                rest = rest[written:]
+            except BlockingIOError:
+                ready = select.poll()
+                ready.register(self.fd, select.POLLOUT)
+                ready.poll()  # the next write says what is wrong
+            except OSError as error:
+                raise _sink_failure("write failed", error) from error
+
+
+def _add_result_report(fd, sink, report, size, last):
+    """The report exactly as it is printed, and the last block."""
+    part, written = _NextResultPart(fd, sink.reference["sha256"]), 0
+
+    def add(text):
+        nonlocal written
+        part.add(text.encode("ascii"))
+        written += len(text)
+
+    part.add(_result_block(b"report", size))
+    if isinstance(report, _DirectReport):
+        report.publish(add)
+    else:
+        while chunk := report.read(1024 * 1024):
+            add(chunk)
+        report.seek(0)  # it is still to be printed
+    if written != size:
+        raise RuntimeError("the report differs from its size")
+    part.add(last)
+    part.add_sum()
+
+
+def _finish_result_file(sink, report):
+    """Add the report and the last block to a result file, and let go of it."""
+    size, counts = _report_size(report), sink.reference["counts"]
+    tables = struct.pack("<II", 0, len(counts)) + b"".join(  # 0: nothing follows
+        struct.pack("<8sQ", name.encode("ascii"), rows) for name, rows in counts.items())
+    last = _result_block(b"end", len(tables) + 32) + tables
+    if sink.fd_mode:
+        _add_result_report(sink.fd, sink, report, size, last)
+        sink.close()
+        return
+    try:
+        fd = os.open(sink.path, os.O_WRONLY | os.O_APPEND)
+    except OSError as error:
+        raise _sink_failure("open failed", error) from error
+    try:
+        before = os.fstat(fd).st_size
+        try:
+            if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.file_most is not None:
+                end = before + _RESULT_BLOCK.size + size + len(last) + 32
+                now, then = (-(-length // 4096) * 4096 for length in (before, end))
+                _PROCESS_MEMORY.sum_files(end - before, then - now, artifact="sink")
+                _PROCESS_MEMORY.refuse_files()
+            _add_result_report(fd, sink, report, size, last)
+            try:
+                os.fsync(fd)
+            except OSError as error:
+                raise _sink_failure("synchronize failed", error) from error
+        except BaseException:
+            # The file ends again where the library's part does, so that nobody takes it for a whole one.
+            with suppress(OSError):
+                os.ftruncate(fd, before)
+            raise
+    finally:
+        os.close(fd)
 
 
 def _free_sink_run(lib, state, report, sink):
@@ -7677,6 +7096,12 @@ class _JSONRecordArray:
     # An empty sink iterator still reads and checks its header on consumption.
     # Keep construction and iteration identical for every array length.
     # Replay-only empty values are handled after canonical report assembly.
+    # True: every row was read once before the report is written, and holds only
+    # whole or finite numbers, null, true, false and text. Writing it cannot fail.
+    checked = False
+    # Set for the run's C arrays: the rows as JSON text, many at a time, and the only rows a
+    # check could refuse.
+    texts = doubtful = None
 
     def __init__(self, records, length=None, item=None):
         self.records = records
@@ -7734,7 +7159,7 @@ class _BoundedJSONFile:
     One aligned anonymous window is the I/O working set (64 KiB by default).
     Artifact callers choose larger windows within their per-run budget.
     Full windows are written before reuse; flush synchronizes pending writes before readback.
-    Jailed and fd routes use UTF-8 memory buffers.
+    Jailed and fd routes create no file.
     """
     window = 64 * 1024
 
@@ -7791,16 +7216,16 @@ class _BoundedJSONFile:
         # Only the final disk block is padded. Truncation removes the padding
         # before any reader can publish it. A partial window stays available
         # for append, e.g. a flush before the trailer/last delimiter.
-        aligned = (self.used + 4095) & ~4095
+        aligned, done = (self.used + 4095) & ~4095, 0
         self.buffer[self.used:aligned] = b"\0" * (aligned - self.used)
-        while True:
-            written = self.libc.pwrite(self.file.fileno(), self.address, aligned, self.base)
-            if written >= 0 or ctypes.get_errno() != 4:  # EINTR
-                break
-        if written < 0:
-            self._io_error()
-        if written != aligned:
-            raise OSError("short report artifact write")
+        while done < aligned:
+            count = _may_write(aligned - done)  # all of it without --work-file-limit
+            written = self.libc.pwrite(self.file.fileno(), self.address + done, count, self.base + done)
+            if written < 0 and ctypes.get_errno() != 4:  # EINTR
+                self._io_error()
+            if 0 <= written != count:
+                raise OSError("short report artifact write")
+            done += max(written, 0)
         if aligned != self.used:
             os.ftruncate(self.file.fileno(), self.size)
         if self.used == self.window:
@@ -8195,11 +7620,40 @@ class _JSONColumn(_JSONRecordArray):
                              {"reason": "scratch_io"}) from error
 
 
+class _EngineList(_JSONRecordArray):
+    """A list in the run's warnings, for the routes that create no file.
+
+    Its rows stay in the engine's own file and are only counted here. write()
+    has the engine hand out the whole text once more, so the run must live
+    until the report is written.
+    """
+
+    def __init__(self, lib, state, number, destination=None):
+        super().__init__(None, 0)
+        self.lib, self.state, self.number = lib, state, number
+        self.destination = destination
+
+    def append_ascii(self, data):
+        if self.destination is not None:
+            _write_json_ascii(self.destination, b"," + data if self.length else data)
+        self.length += 1
+
+    def write(self, destination):
+        def new_column(number):
+            return again if number == self.number else _EngineList(self.lib, self.state, number)
+
+        again = _EngineList(self.lib, self.state, self.number, destination)
+        _read_warnings(self.lib, self.state, new_column)
+        if again.length != self.length:
+            raise OSError("the run's warnings could not be read again")
+
+
 def _json_temporary(resources, directory, window=None):
     try:
         # _BoundedJSONFile owns ASCII encoding and the aligned I/O window.
         # The owner supplies only an unbuffered, automatically unlinked fd.
-        file = tempfile.TemporaryFile(mode="w+b", buffering=0, dir=directory)
+        file = (os.fdopen(_memory_file(), "w+b", buffering=0) if _keeps_files_in_memory() else
+                tempfile.TemporaryFile(mode="w+b", buffering=0, dir=directory))
     except OSError as error:
         raise RunFailure("report sink open failed", "report_sink_failed",
                          {"reason": "scratch_io"}) from error
@@ -8327,10 +7781,23 @@ def _stream_json_value(value, destination):
         while chunk := value.file.read(64 * 1024):
             destination.write(chunk)
         destination.write("]")
+    elif isinstance(value, _EngineList):
+        if isinstance(destination, _DroppedText):
+            return  # every row was encoded once when it was counted
+        destination.write("[")
+        value.write(destination)
+        destination.write("]")
     elif isinstance(value, _JSONEquityArray) and _BULK_E_ENABLED:
         _stream_equity_array(value, destination)
     elif isinstance(value, _JSONRecordArray):
+        if value.checked and isinstance(destination, _DroppedText):
+            return
         destination.write("[")
+        if value.texts is not None:
+            for text in value.texts():
+                destination.write(text)
+            destination.write("]")
+            return
         first = True
         pending = []
         pending_bytes = 0
@@ -8441,11 +7908,87 @@ def _prepare_stream_report(document, resources, directory, *, sink_errors=True):
     return file
 
 
+_REPORT_PIECE_CHARS = 1024 * 1024
+
+
+class _DroppedText:
+    """Take the text of a document and keep none of it."""
+
+    def write(self, text):
+        return len(text)
+
+
+class _DirectReport:
+    """A proven document that is serialized while it goes to the report channel.
+
+    Its rows are read from the run, so close() frees the run, once.
+    """
+
+    def __init__(self, document):
+        self.document = document
+        self.release = None  # frees the run; set by _free_after_report
+        self.send = None
+        self.parts, self.size = [], 0
+        self.closed = False
+
+    def publish(self, send):
+        """The whole text, each time."""
+        self.send = send
+        self.parts, self.size = [], 0
+        _stream_json(self.document, self)
+        self.write("\n")
+        if self.size:
+            send("".join(self.parts))
+
+    def write(self, text):
+        while self.size + len(text) >= _REPORT_PIECE_CHARS:
+            cut = _REPORT_PIECE_CHARS - self.size
+            piece = "".join([*self.parts, text[:cut]])
+            text = text[cut:]
+            self.parts, self.size = [], 0
+            self.send(piece)
+        self.parts.append(text)
+        self.size += len(text)
+        if len(self.parts) == 4096:
+            # Many short texts take far more room than their characters.
+            self.parts = ["".join(self.parts)]
+
+    def close(self):
+        self.closed, self.document, self.parts = True, None, []
+        release, self.release = self.release, None
+        if release is not None:
+            release()
+
+
+def _free_after_report(prepared, free):
+    """Free the run now, or after the last byte of a report that reads its rows."""
+    if isinstance(prepared, _DirectReport):
+        prepared.release = free
+    else:
+        free()
+
+
+def _holds_engine_list(document):
+    return any(isinstance(value, _EngineList)
+               for warning in document.get("diagnostics", {}).get("warnings", ())
+               for value in warning["args"].values())
+
+
 def _prepare_report_json(document, resources, args, sink):
-    # The jailed array route is intentionally resident, as are its native
-    # arrays. The fd route contains only the bounded summary. Neither may
-    # create a report file, even when no sink is installed.
-    if args.profile == "jailed" or getattr(sink, "fd_mode", False):
+    # The jailed and fd routes may not create a report file.
+    fd_mode = getattr(sink, "fd_mode", False)
+    if args.profile == "jailed" and sink is None or fd_mode and _holds_engine_list(document):
+        # Serialize once without keeping the text: whatever refuses the document
+        # does it here, before the first byte. The rows stay in the run.
+        _stream_json(document, _DroppedText())
+        if fd_mode and not getattr(sink, "blocks", False):
+            # The caller may read the rows of the run to their end before it reads the report.
+            sink.close()
+        report = _DirectReport(document)
+        resources.callback(report.close)
+        return report
+    if fd_mode:
+        # Only the bounded summary; the rows went to the descriptor.
         buffer = resources.enter_context(io.TextIOWrapper(io.BytesIO(), encoding="utf-8", newline="\n"))
         _stream_json(document, buffer)
         buffer.write("\n")
@@ -8487,18 +8030,18 @@ def _sink_trade(record):
 
 
 def _sink_summary(report, sink, *, records=None):
-    n, closed = 0, 0
+    # A native run can have the engine's totals count a trade that is still open. Then this counts it, too.
+    open_counts = int(report.metrics.all.num_trades) == int(report.total_trades)
     wins, losses = int(report.metrics.all.num_wins), int(report.metrics.all.num_losses)
-    cum, peak, max_dd = 0.0, 0.0, 0.0
-    best, worst = 0.0, 0.0
-    fd_mode = getattr(sink, "fd_mode", False)
-    if not fd_mode and records is None:
+    n, closed, cum, peak, max_dd, best, worst = 0, 0, 0.0, 0.0, 0.0, 0.0, 0.0
+    elsewhere = _rows_elsewhere(sink)
+    if not elsewhere and records is None:
         if sink.summary_failure is not None:
             raise sink.summary_failure
         if sink.summary is None:
             raise _engine_invariant("the engine's report sink summary is incomplete")
         return dict(sink.summary)
-    if fd_mode:
+    if elsewhere:
         summary = sink.summary
         if summary is None or summary.complete != 1 or summary.count_t != sink.counts["T"]:
             raise _engine_invariant("the engine's report sink summary is incomplete")
@@ -8526,17 +8069,17 @@ def _sink_summary(report, sink, *, records=None):
             raise RunFailure(f"the report result {field} is not finite",
                              "report_result_invalid", {"field": field, "reason": "nonfinite"})
         n, wins, losses = int(summary.count_t), int(summary.wins), int(summary.losses)
-        closed = n - int(summary.open_count)
+        closed = n if open_counts else n - int(summary.open_count)
         best, worst = float(summary.best_trade), float(summary.worst_trade)
         max_dd = float(summary.max_drawdown)
-    for record in () if fd_mode else records:
+    for record in () if elsewhere else records:
         trade = record if isinstance(record, dict) else _sink_trade(record)
         if trade["n"] != n + 1:
             raise _engine_invariant("the report sink trade rows are out of report order")
         _validate_report_result({"trades": (trade,)}, validate_summary=False)
         pnl = math.nan if trade["pnl"] is None else trade["pnl"]
         n += 1
-        if not trade["open_at_end"]:
+        if open_counts or not trade["open_at_end"]:
             best = _extreme(max, best, pnl) if closed else pnl
             worst = _extreme(min, worst, pnl) if closed else pnl
             closed += 1
@@ -8550,8 +8093,9 @@ def _sink_summary(report, sink, *, records=None):
         "win_rate_pct": round((wins / closed * 100.0) if closed else 0.0, 4),
         "net_pnl": _num(report.net_profit),
         "avg_trade": _num(float(report.net_profit) / closed) if closed else 0.0,
-        "best_trade": _num(best),
-        "worst_trade": _num(worst),
+        # Without a closed trade there is no best and no worst one.
+        "best_trade": _num(best) if closed else None,
+        "worst_trade": _num(worst) if closed else None,
         "max_drawdown": _num(max_dd),
         "bars_processed": int(report.input_bars_processed),
     }
@@ -8572,7 +8116,7 @@ def _build_sink_report(report, ohlcv_path, n_bars, first_ts, last_ts, elapsed,
                             window_anchor=window_anchor,
                             initial_capital=initial_capital)
     out["summary"] = _sink_summary(report, sink)
-    if getattr(sink, "fd_mode", False):
+    if _rows_elsewhere(sink):
         _validate_report_result(out)  # the engine's summary checked every T
         diagnostics = sink.diagnostics
         endpoints = [
@@ -8584,6 +8128,12 @@ def _build_sink_report(report, ohlcv_path, n_bars, first_ts, last_ts, elapsed,
         out["diagnostics"].update(
             _annualization_block(
                 endpoints, out["metrics"], first_bar_trade, window_anchor, initial_capital))
+        if getattr(sink, "blocks", False):
+            return {
+                ("report_sink" if key == "trades" else key):
+                    (sink.reference if key == "trades" else value)
+                for key, value in out.items() if key != "equity_curve"
+            }
         # stdout.json has the small report only. The wrapper/finalizer owns
         # the stream's artifact and receipt; no child-local path names it.
         out.pop("trades")
@@ -8751,12 +8301,17 @@ def _legacy_streamed_outputs_block(lib, state, *, validate=False):
         for event in reader.events():
             _report_output_event(event, outputs)
 
-    block["bars"] = {"open_ms": _JSONRecordArray(lambda: times("open")),
-                     "close_ms": _JSONRecordArray(lambda: times("close"))}
+    def array(records):
+        rows = _JSONRecordArray(records)
+        rows.checked = validate
+        return rows
+
+    block["bars"] = {"open_ms": array(lambda: times("open")),
+                     "close_ms": array(lambda: times("close"))}
     for entry, metadata in zip(block["series"], entries):
         slot, encoding = metadata["slot"], metadata.get("encoding")
-        entry["values"] = _JSONRecordArray(lambda slot=slot, encoding=encoding: series(slot, encoding))
-    block["events"] = _JSONRecordArray(lambda: (
+        entry["values"] = array(lambda slot=slot, encoding=encoding: series(slot, encoding))
+    block["events"] = array(lambda: (
         _report_output_event(event, outputs) for event in reader.events()))
     return block
 
@@ -8805,7 +8360,7 @@ def _sink_outputs_block(lib, state, sink, resources, *, summary_only=False):
             and getattr(sink, "_fused_outputs", None) is not None):
         return _fused_sink_outputs_block(
             lib, state, sink, summary_only=summary_only)
-    if getattr(sink, "fd_mode", False):
+    if _rows_elsewhere(sink):
         if sink.counts.get("K") != 1:
             raise _engine_invariant("the report sink must contain one output constants record")
         slots = int(lib.strategy_outputs_series_count(state))
@@ -9131,7 +8686,7 @@ def _host_main(argv=None) -> int:
             # The private descriptor preserves the inherited-sink projection.
             argv = ["--report-sink-fd", native_sink_text, *tokens]
     else:
-        # Keep the OFF parser, help bytes and legacy abbreviations untouched.
+        # Keep the OFF parser and help bytes untouched.
         # Import the supervisor only when an exact new control is supplied.
         tokens = list(sys.argv[1:] if argv is None else argv)
         if argv is not None:
@@ -9140,7 +8695,7 @@ def _host_main(argv=None) -> int:
             "--report-channel", "--terminal-status-fd", "--report-max-bytes",
             "--diagnostic-max-bytes", "--channel-wall-ms", "--channel-stall-ms",
             "--post-exit-drain-ms", "--stop-grace-ms", "--planned-sink-bytes",
-            "--attempt-id", "--host-attestation-fd", "--test-only-host-attestation-fd",
+            "--attempt-id", "--host-attestation-fd",
         }
         channel_environment = {
             "PINEFORGE_REPORT_CHANNEL", "PINEFORGE_TERMINAL_STATUS_FD",
@@ -9150,9 +8705,10 @@ def _host_main(argv=None) -> int:
             "PINEFORGE_REPORT_PLANNED_SINK_BYTES",
             "PINEFORGE_REPORT_ATTEMPT_ID", "PINEFORGE_REPORT_HOST_ATTESTATION_FD",
         }
-        channel_tokens = tokens[:tokens.index("--")] if "--" in tokens else tokens
+        channel_tokens = _channel_tokens(tokens, channel_flags, channel_environment)
         if (any(token.partition("=")[0] in channel_flags for token in channel_tokens)
                 or channel_environment.intersection(os.environ)):
+            _say_work_files(channel_tokens)
             import pineforge_report_supervise
             return pineforge_report_supervise.main(
                 pineforge_report_supervise.direct_arguments(tokens))
@@ -9318,7 +8874,8 @@ def _replay_finite(value, field):
                 ("R14", "trades.recut.whole_exit_fee"),
                 ("R15", "trades.recut.transaction_fee"),
                 ("Q4", "equity_curve.net_profit_sum"),
-                ("Q6", "equity_curve.equity_term")):
+                ("Q6", "equity_curve.equity_term"),
+                ("Q7", "equity_curve.open_fee_sum")):
             if field == owned_field:
                 raise RunFailure(f"the report result {field} is not finite", "report_result_invalid",
                                  {"field": owned_field, "reason": "nonfinite"})
@@ -9340,7 +8897,7 @@ def _validate_replay_result(out, *, equity_only=False):
                     if marker[key] is not None:
                         marker[key] = _replay_finite(marker[key], "trades.recut." + key)
     for point in out.get("equity_curve", ()):
-        for key in ("net_profit_sum", "equity_term"):
+        for key in ("net_profit_sum", "equity_term", "open_fee_sum"):
             if key in point and point[key] is not None:
                 point[key] = _replay_finite(point[key], "equity_curve." + key)
 
@@ -9350,7 +8907,15 @@ def _replay_record_finite(record):
 
 
 class _ReplayCapture:
-    """Run-owned companion; joins re-read verified records in bounded memory."""
+    """Run-owned companion; joins re-read verified records in bounded memory.
+
+    Beside a report file of the engine that isn't needed: the library joins the rows of both files
+    in one pass over them. Then `reader` is the one of that pass, and only the end is left to it.
+    `sums` has the net profit of the closed trades in that pass, added up in both ways of the engine."""
+
+    memory_fd = None  # as in _ReportSink
+    reader, text, sums = None, b"", ()
+
     def __init__(self, lib, state, args, sink):
         if getattr(args, "profile", "unjailed") == "jailed":
             raise _request_invalid("the jailed profile does not admit replay companion paths", "arguments")
@@ -9375,40 +8940,88 @@ class _ReplayCapture:
         else:
             directory = _disk_report_directory(getattr(args, "spill_dir", None))
             try:
-                fd, self.path = tempfile.mkstemp(
-                    prefix="pineforge-report-replay-", suffix=".jsonl", dir=directory)
+                if directory == _OPEN_FILES:
+                    self.memory_fd = _memory_file()
+                    self.path = f"{_OPEN_FILES}/{self.memory_fd}"
+                else:
+                    fd, self.path = tempfile.mkstemp(
+                        prefix="pineforge-report-replay-", suffix=".jsonl", dir=directory)
             except OSError as error:
                 raise RunFailure("replay companion open failed", "report_sink_failed",
                                  {"reason": "sink_io"}) from error
-            os.close(fd)
+            if self.memory_fd is None:
+                os.close(fd)
         try:
-            if self.primary_path is not None and (
+            # Files in memory all resolve to one name, and this one is new.
+            if self.primary_path is not None and self.memory_fd is None and (
                     os.path.realpath(self.primary_path) == os.path.realpath(self.path)
                     or (os.path.exists(self.path) and os.path.exists(self.primary_path)
                         and os.path.samefile(self.path, self.primary_path))):
                 raise _request_invalid("primary and replay sinks must be separate files", "arguments")
             if lib.strategy_set_report_replay_v1(
-                    state, os.fsencode(self.path), self.run_id.encode("utf-8")) != 0:
+                    state, os.fsencode(_own_file(self.path)), self.run_id.encode("utf-8")) != 0:
                 _check_bench_run(lib, state)
                 raise _engine_invariant("the fresh strategy refused report replay")
         except BaseException:
             self.close()
             raise
+        if sink is not None:
+            sink.replay = self
+
+    def give(self, rows):
+        """Lay the next lines of this file beside those of the report's file."""
+        from pf_sink import MAX_LINE_BYTES, ReplaySinkReader
+        if self.reader is None:
+            self.reader, self.text = ReplaySinkReader(self.path), b""
+            if set(self.reader._counts) != {"S", "Q", "R"}:
+                raise _engine_invariant("the replay companion has no lines for the rows")
+        while b"\n" not in self.text:
+            more = self.reader._file.read(64 * 1024)
+            if not more or len(self.text) > MAX_LINE_BYTES:
+                raise _engine_invariant("the replay companion has no line for the next row")
+            self.text += more
+        rows.replay, rows.replay_size = ctypes.cast(self.text, ctypes.c_void_p).value, len(self.text)
+
+    def taken(self, rows):
+        """What the strict reader does with a row, for all of those that the library has taken."""
+        used = rows.replay_used
+        self.reader._hash.update(memoryview(self.text)[:used])
+        self.reader._counts["R"] += rows.trades_rows
+        self.reader._counts["Q"] += rows.equity_rows
+        self.text = self.text[used:]
+        self.sums = rows.gains + rows.losses, rows.profit
+
+    def restart(self):
+        if self.reader is not None:
+            self.reader.close()
+        self.reader = None
+
+    def _rows_left(self, primary):
+        from pf_sink import ReplaySinkReader
+        if self.reader is None:
+            return ReplaySinkReader(self.path, primary_path=primary)
+        self.reader._file.seek(-len(self.text), os.SEEK_CUR)
+        return self.reader
 
     def verify(self, lib, state, sink):
-        from pf_sink import ReplaySinkReader, ReplaySinkFormatError, _replay_bits
-        if sink is not None and getattr(sink, "fd_mode", False):
+        from pf_sink import ReplaySinkFormatError, _replay_bits
+        primary = self.primary_path
+        if sink is not None and _rows_elsewhere(sink):
+            primary = None
             receipt = ReportSinkReceiptC()
             receipt.struct_size, receipt.version = ctypes.sizeof(receipt), 1
             if lib.strategy_report_sink_receipt_v1(state, ctypes.byref(receipt)) != 0 or receipt.complete != 1:
                 raise _engine_invariant("the primary receipt is incomplete for replay binding")
             sink.sha256 = bytes(receipt.sha256_hex).decode("ascii")
         try:
-            with ReplaySinkReader(self.path, primary_path=self.primary_path) as reader:
+            with self._rows_left(primary) as reader:
                 for record in reader:
                     record = _replay_record_finite(record)
                     if record.tag == "S":
                         self.scalars = record.as_dict()
+                if self.reader is not None and (
+                        _replay_bits(self.scalars["net_profit_sum"]) not in map(_replay_bits, self.sums)):
+                    raise _engine_invariant("the closed trades add up to another net profit")
                 if reader.header["run_id"] != self.run_id:
                     raise _engine_invariant("the replay run id differs from the request")
                 if sink is not None and reader.trailer.get("base_sha256") != sink.sha256:
@@ -9486,7 +9099,9 @@ class _ReplayCapture:
     def close(self):
         if not self.closed:
             self.closed = True
-            if not self.named:
+            if self.memory_fd is not None:
+                os.close(self.memory_fd)
+            elif not self.named:
                 try:
                     os.unlink(self.path)
                 except FileNotFoundError:
@@ -9503,6 +9118,8 @@ def _read_report_replay(lib, state, args, sink):
     capture = getattr(args, "_replay_capture", None)
     if capture is None:
         return {}
+    if capture.reader is not None:
+        return {"replay": capture.scalars}  # the report's rows have the rest
     capture.verify(lib, state, sink)
     return {"replay": capture.scalars, "replay_rows": capture}
 
@@ -9522,9 +9139,10 @@ def write_replay_sink(path, *, run_id, initial_capital, pointvalue, net_profit_s
     from pf_sink import REPLAY_COLUMNS, _replay_record
     tags = ("S",) if records is None else ("S", "Q", "R")
     counts = {tag: 0 for tag in tags}
+    layout = {tag: REPLAY_COLUMNS[tag] for tag in tags}
     header = {"schema": "pf-report-replay", "version": 1, "run_id": run_id,
               "engine": "pineforge",
-              "records": [_report_descriptor(tag, REPLAY_COLUMNS[tag]) for tag in tags]}
+              "records": [_report_descriptor(tag, columns) for tag, columns in layout.items()]}
     digest = hashlib.sha256()
     with open(path, "wb") as stream:
         def emit(value):
@@ -9533,11 +9151,11 @@ def write_replay_sink(path, *, run_id, initial_capital, pointvalue, net_profit_s
             stream.write(line)
         emit(header)
         scalars = ["S", initial_capital, pointvalue, net_profit_sum]
-        _replay_record(scalars, counts)
+        _replay_record(scalars, layout)
         emit(scalars)
         counts["S"] = 1
         for row in () if records is None else records:
-            record = _replay_record(row, counts)
+            record = _replay_record(row, layout)
             if record.tag == "S":
                 raise ValueError("supplied records must not repeat S")
             emit(row)
@@ -9578,39 +9196,6 @@ def write_report_sinks(*, primary_path, replay_path, run_id,
 
 # Keep the canonical builder stable when callers instrument its public seam.
 _canonical_report_dict = build_report_dict
-
-
-class _MetricsArgumentParser(_ArgumentParser):
-    _metrics_requested = False
-
-    def parse_args(self, args=None, namespace=None):
-        tokens = list(sys.argv[1:] if args is None else args)
-        self._metrics_requested = False
-        for token in tokens:
-            if token == "--":
-                break
-            if not isinstance(token, str):
-                continue
-            name = token.partition("=")[0]
-            if name.startswith("--") and "--metrics-only".startswith(name):
-                matches = self._get_option_tuples(token)
-                if len(matches) == 1 and matches[0][1] == "--metrics-only":
-                    self._metrics_requested = True
-                    break
-        return super().parse_args(tokens, namespace)
-
-    def print_usage(self, file=None):
-        if not self._metrics_requested and hasattr(self, "_legacy_usage"):
-            self._print_message(self._legacy_usage, sys.stdout if file is None else file)
-        else:
-            super().print_usage(file)
-
-    def _get_option_tuples(self, option_string):
-        matches = super()._get_option_tuples(option_string)
-        # Formerly ambiguous prefixes (notably --m) retain their exact
-        # refusal text; formerly unique ones are expanded before parsing.
-        previous = [match for match in matches if match[1] not in ("--metrics-only", "--memory-limit")]
-        return previous if len(previous) > 1 else matches
 
 
 class MetricsExtentV1(ctypes.Structure):
@@ -9755,15 +9340,16 @@ def _metrics_streaming_complete(receipt, report, failure, initial_capital=None) 
 
 
 class _MetricsSyminfoSnapshot:
-    """Record only validated setter values, using apply_syminfo's parser."""
+    """Record the setter calls that apply_syminfo makes, for a second state."""
     def __init__(self, lib):
         self.lib, self.calls = lib, []
 
     def __getattr__(self, name):
         function = getattr(self.lib, name)  # preserve missing-setter refusals
 
-        def record(_state, *values):
+        def record(state, *values):
             self.calls.append((function, values))
+            return function(state, *values)  # apply_syminfo stops where the engine refuses
         return record
 
 
@@ -9779,27 +9365,25 @@ class _MetricsOnlyRun:
         self.annualization_endpoints = None
         self.annualization_capital = None
         self.syminfo = self.syminfo_applied = None
-        self.cpp_digest, self.cpp_text, self.cpp_error = None, "", None
-        if args.generated_cpp:
-            try:
-                raw = args.generated_cpp.read_bytes()
-                self.cpp_digest = hashlib.sha256(raw).hexdigest()
-                self.cpp_text = raw.decode("utf-8", "replace").replace("\r\n", "\n").replace("\r", "\n")
-            except Exception as error:
-                self.cpp_error = error  # preserve best-effort fingerprint handling
+        self.cpp_digest = self.cpp_error = None
+        try:
+            self.cpp_digest = _generated_cpp_sha256(args.generated_cpp)
+        except Exception as error:
+            self.cpp_error = error  # preserve best-effort fingerprint handling
 
-    def cpp_source(self):
+    def generated_cpp_sha256(self):
         if self.cpp_error is not None:
             raise self.cpp_error
-        return self.cpp_text
+        return self.cpp_digest
 
     def apply_syminfo(self, state):
         if self.syminfo is None:
             snapshot = _MetricsSyminfoSnapshot(self.lib)
             self.syminfo_applied = apply_syminfo(snapshot, state, self.args.syminfo)
             self.syminfo = snapshot
-        for function, values in self.syminfo.calls:
-            function(state, *values)
+        else:
+            for function, values in self.syminfo.calls:
+                function(state, *values)
         return self.syminfo_applied
 
     def configure(self, state, *, legacy=False):
@@ -9807,8 +9391,7 @@ class _MetricsOnlyRun:
         setter = getattr(self.lib, "strategy_set_metrics_streaming_v1", None)
         if setter is None:
             return  # older modules retain the actual curve under their default mask
-        candidate = (not legacy and self.args.metrics_only == "auto"
-                     and _metrics_only_supported(self.lib)
+        candidate = (not legacy and _metrics_only_supported(self.lib)
                      and hasattr(self.lib, "strategy_metrics_extent_receipt_v1"))
         status = setter(state, 1 if candidate else 0, 0x37 if candidate else 0x7f)
         if status == 0:
@@ -9930,11 +9513,11 @@ def _trade_start_ms(text):
     try:
         stamp = int(text)
     except ValueError:
-        pass
-    else:
-        if _INT64_MIN <= stamp < 1 << 63:
-            return stamp
-    raise argparse.ArgumentTypeError(f"invalid int value: {text!r}")
+        stamp = None
+    if stamp is not None and _INT64_MIN <= stamp < 1 << 63:
+        return stamp
+    raise argparse.ArgumentTypeError(
+        f"invalid int value: {text!r} (takes {_INT64_MIN} to {(1 << 63) - 1} milliseconds)")
 
 
 def _nonnegative_int64(text, description):
@@ -9947,6 +9530,14 @@ def _nonnegative_int64(text, description):
 
 def _output_series_count(text):
     return _nonnegative_int64(text, "series count")
+
+
+def _array_elements_count(text):
+    return _nonnegative_int64(text, "array-element count")
+
+
+def _matrix_elements_count(text):
+    return _nonnegative_int64(text, "matrix-element count")
 
 
 def _map_pairs_count(text):
@@ -9965,10 +9556,6 @@ def _ta_lookback_count(text):
     return _nonnegative_int64(text, "lookback")
 
 
-def compat_limits_from_environment() -> bool:
-    return os.environ.get("PINEFORGE_TV_COMPAT") in ("1", "true", "yes", "on")
-
-
 def _memory_bytes(text):
     if not text.isascii() or not text.isdecimal():
         raise argparse.ArgumentTypeError("expected a whole number of bytes")
@@ -9983,7 +9570,6 @@ def _parse_output_series_limit(parser, argv):
     # argparse converts string defaults with the option's type; explicit flags win.
     parser.set_defaults(
         max_inventory_bytes=os.environ.get("PINEFORGE_MAX_INVENTORY_BYTES"),
-        compat_limits=compat_limits_from_environment(),
     )
     parser.add_argument(
         "--limit-output-series", dest="max_output_series", type=_output_series_count,
@@ -9991,21 +9577,43 @@ def _parse_output_series_limit(parser, argv):
         help="Maximum declared output series (N >= 0); 0 or omitted means no limit.")
     parser.add_argument(
         "--limit-map-pairs", dest="max_map_pairs", type=_map_pairs_count,
-        default=None, metavar="N",
-        help="Maximum distinct pairs per map; 0 or omitted means no limit. "
-             "Use 50000 for TradingView parity.")
+        default=os.environ.get("PINEFORGE_LIMIT_MAP_PAIRS"), metavar="N",
+        help="Maximum distinct pairs per map; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_MAP_PAIRS, then 50000 for a converted script and no limit "
+             "for a native strategy.")
     parser.add_argument(
         "--limit-ta-lookback", dest="ta_lookback", type=_ta_lookback_count,
         default=os.environ.get("PINEFORGE_LIMIT_TA_LOOKBACK"), metavar="N",
         help="Maximum bars back for series-length TA windows; 0 means unlimited. "
-             "Defaults to PINEFORGE_LIMIT_TA_LOOKBACK, then 15000 with --tv-compat "
-             "or unlimited without it.")
-    previous = tuple(s for s in parser._option_string_actions if s.startswith("--"))
+             "Defaults to PINEFORGE_LIMIT_TA_LOOKBACK, then unlimited.")
+    parser.add_argument(
+        "--limit-array-elements", dest="max_array_elements", type=_array_elements_count,
+        default=os.environ.get("PINEFORGE_LIMIT_ARRAY_ELEMENTS"), metavar="N",
+        help="Maximum elements per array; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_ARRAY_ELEMENTS, then 100000 for a converted script and no limit "
+             "for a native strategy.")
+    parser.add_argument(
+        "--limit-matrix-elements", dest="max_matrix_elements", type=_matrix_elements_count,
+        default=os.environ.get("PINEFORGE_LIMIT_MATRIX_ELEMENTS"), metavar="N",
+        help="Maximum cells per matrix; 0 means no limit. Defaults to "
+             "PINEFORGE_LIMIT_MATRIX_ELEMENTS, then 100000 for a converted script and no limit "
+             "for a native strategy.")
     parser.add_argument(
         "--memory-limit", type=_memory_bytes, metavar="BYTES",
         default=os.environ.get("PINEFORGE_MEMORY_LIMIT_BYTES"),
         help="Total run store bytes; overrides PINEFORGE_MEMORY_LIMIT_BYTES.")
-    return parser.parse_args(_legacy_abbreviations(argv, previous, previous + ("--memory-limit",)))
+    return _parse_process_memory(parser, argv)
+
+
+def _list_limits(args, receipt):
+    """{"list_limits": {...}} with each bound on the run's own lists that is not its default,
+    0 for none; {} when all are. The strategy's settings receipt names them. A library
+    without a receipt has no defaults, so there it is each number given."""
+    limits = receipt.get("list_limits") if receipt is not None else {
+        name: getattr(args, "max_" + name)
+        for name in ("array_elements", "matrix_elements", "map_pairs")
+        if getattr(args, "max_" + name, None)}
+    return {"list_limits": limits} if limits else {}
 
 
 def _output_series_limit_functions(lib, maximum):
@@ -10056,37 +9664,44 @@ def _create_strategy_with_output_limit(lib, checked: bool, max_output_series=Non
         setter(None, error, len(error))
 
 
-def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None):
-    """Install map policy before construction, then restore the thread default."""
-    if max_map_pairs == 0:
-        max_map_pairs = None
-    name = "pf_map_pairs_limit_set_checked"
-    if not hasattr(lib, name):
-        if max_map_pairs is not None:
-            raise StrategyLibraryError(
-                f"the library lacks {name}; rebuild to configure map pairs",
-                {"reason": "symbol_missing", "missing": name})
-        return _create_strategy_with_output_limit(lib, checked, max_output_series)
-    setter = getattr(lib, name)
-    setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
-    setter.restype = ctypes.c_int
-    maximum = None if max_map_pairs is None else ctypes.c_int64(max_map_pairs)
+def create_strategy(lib, checked: bool, max_output_series=None, max_map_pairs=None,
+                    max_array_elements=None, max_matrix_elements=None):
+    """Install the bounds on the strategy's own lists before construction, then take them back.
+    None leaves the default of the kind of strategy, 0 takes the bound away."""
     error = ctypes.create_string_buffer(_SETTINGS_ERROR_CAPACITY)
-    if setter(None if maximum is None else ctypes.byref(maximum),
-              error, len(error)) != PF_SETTINGS_OK:
-        raise _request_invalid(
-            "error: --limit-map-pairs: " + _c_text(error.value), "arguments")
+    setters = []
+    for words, name, maximum, missing in (
+            ("array elements", "pf_array_elements_limit_set_checked", max_array_elements, {}),
+            ("matrix elements", "pf_matrix_elements_limit_set_checked", max_matrix_elements, {}),
+            ("map pairs", "pf_map_pairs_limit_set_checked", max_map_pairs,
+             {"missing": "pf_map_pairs_limit_set_checked"})):
+        if hasattr(lib, name):
+            setter = getattr(lib, name)
+            setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
+            setter.restype = ctypes.c_int
+            setters.append((setter, words, maximum))
+        elif maximum or maximum == 0 and words != "map pairs":  # maps have no end without a setter
+            raise StrategyLibraryError(
+                f"the library lacks {name}; rebuild to configure {words}",
+                {"reason": "symbol_missing", **missing})
     try:
+        for setter, words, maximum in setters:
+            setting = None if maximum is None else ctypes.byref(ctypes.c_int64(maximum))
+            if setter(setting, error, len(error)) != PF_SETTINGS_OK:
+                option = "--limit-" + words.replace(" ", "-")
+                raise _request_invalid(f"error: {option}: " + _c_text(error.value), "arguments")
         return _create_strategy_with_output_limit(lib, checked, max_output_series)
     finally:
-        # The native consumer and constructor-created maps retain the policy;
-        # callbacks reinstall that host's value before creating later maps.
-        setter(None, error, len(error))
+        # The run keeps the bounds it took at its birth and puts them in force
+        # around each call of the script.
+        for setter, _, _ in setters:
+            setter(None, error, len(error))
 
 
 def _create_strategy_with_ta_lookback(lib, checked, args):
     maximum = getattr(args, "ta_lookback", None)
-    options = (getattr(args, "max_output_series", None), getattr(args, "max_map_pairs", None))
+    options = tuple(getattr(args, name, None) for name in (
+        "max_output_series", "max_map_pairs", "max_array_elements", "max_matrix_elements"))
     name = "pf_ta_lookback_limit_set_checked"
     setter = getattr(lib, name, None)
     if setter is None:
@@ -10096,8 +9711,6 @@ def _create_strategy_with_ta_lookback(lib, checked, args):
                 {"reason": "symbol_missing"})
         # Older modules already use the original fixed series window limit.
         return create_strategy(lib, checked, *options)
-    if maximum is None and getattr(args, "compat_limits", False):
-        maximum = 15000
     setter.argtypes = [ctypes.POINTER(ctypes.c_int64), ctypes.c_char_p, ctypes.c_size_t]
     setter.restype = ctypes.c_int
     setting = None if maximum is None else ctypes.byref(ctypes.c_int64(maximum))
@@ -10143,15 +9756,15 @@ def _report_series_count(document):
 
 def _strategy_load_path(so_path: Path) -> str:
     """When requested, verify the file before giving its path to the loader."""
-    expected = os.environ.get("PINEFORGE_STRATEGY_SO_SHA256")
+    # A bare filename means a loader search, not the file in cwd.
+    path, expected = Path(so_path).absolute(), os.environ.get("PINEFORGE_STRATEGY_SO_SHA256")
     if expected is None:
-        return str(so_path)
+        return str(path)
     if re.fullmatch(r"[0-9a-fA-F]{64}", expected) is None:
         raise _request_invalid("error: PINEFORGE_STRATEGY_SO_SHA256 must be 64 hexadecimal digits",
                                "arguments")
-    # A bare filename means a loader search, not the file in cwd. The caller
-    # keeps this path and its contents stable until the loader opens it.
-    path = Path(so_path).absolute()
+    # The caller keeps this path and its contents stable
+    # until the loader opens it.
     digest = hashlib.sha256()
     fd = os.open(path, os.O_RDONLY | getattr(os, "O_NONBLOCK", 0))
     try:
@@ -10168,6 +9781,2009 @@ def _strategy_load_path(so_path: Path) -> str:
     if digest.hexdigest() != expected.lower():
         raise OSError("SHA-256 mismatch")
     return str(path)
+
+
+def _reading_library(so_path):
+    """The strategy library ahead of its turn, for its reader of CSV bars, or None."""
+    if so_path is None:
+        return None
+    try:
+        return ctypes.CDLL(_strategy_load_path(so_path))
+    except (OSError, RunFailure):
+        return None
+
+
+def _read_csv_file(csv_path, file, library, *, auxiliary=False):
+    """An open CSV file of bars: its source, and (bars, count, digest of the values). The
+    library's own reader comes first, and this program's when that one leaves the file."""
+    import pf_bars
+
+    memory = _PROCESS_MEMORY
+    source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
+    found = pf_bars.read_csv_bars(
+        library, file, _aux_timestamp if auxiliary else int, marked=auxiliary, whole=source.sha256,
+        room=memory.csv_rows.get(os.fspath(csv_path), 0) if memory is not None else 0)
+    if found is not None:
+        records, digest = found
+        count, source.size = len(records) // ctypes.sizeof(BarC), file.tell()
+        return source, ((BarC * count).from_buffer(records), count, digest)
+    source = _CsvFile(file, hashlib.sha256() if auxiliary else None)
+    source.count()
+    return source, (_load_bars_bulk(source)
+                    or _load_bars_legacy(csv_path, source, auxiliary=auxiliary))
+
+
+def _bars_to_check(chunk, start, end, previous):
+    """Where the bars stand that are checked one by one in a chunk of the chart's binary bars.
+
+    A few steps over whole columns show whether every bar is right and later than the one before
+    it. Then it is only the last one, and the next chunk goes on from there. If not, it is all of
+    them, and the check of each finds what is wrong."""
+    from operator import lt
+
+    # The highest byte of a price that isn't finite is one of these two; no other below 2^1009 has it.
+    highest = bytes(chunk)[7::8]
+    volumes, times = chunk.cast("d")[4::6].tolist(), chunk.cast("q")[5::6].tolist()
+    if previous is not None:
+        times.insert(0, previous)
+    right = (not any(each in highest[price::6] for price in range(4) for each in (0x7F, 0xFF))
+             and not [volume for volume in volumes if volume < 0 or volume == math.inf]
+             and all(map(lt, times, times[1:])))
+    return range(end - 48 if right else start, end, 48)
+
+
+# --- The report's rows, as the engine wrote them ------------------------------
+
+_ROWS_OTHER_LINE, _ROWS_NO_ROOM = 1, 2  # what pf_report_rows_take_v1 returns then
+_ROWS_ROOM = 128 * 1024  # for the rows of one window of the file
+
+
+class ReportListC(ctypes.Structure):
+    """Exact pf_report_list_v1: one value of every O line, and the place for them."""
+    _fields_ = [("value", ctypes.c_uint32), ("whole", ctypes.c_uint32), ("text", ctypes.c_void_p),
+                ("text_room", ctypes.c_uint64), ("text_size", ctypes.c_uint64)]
+
+
+class ReportRowsC(ctypes.Structure):
+    """Exact pf_report_rows_v1: lines of a report file, and the place for their rows."""
+    _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                ("text", ctypes.c_void_p), ("text_size", ctypes.c_uint64),
+                ("equity", ctypes.c_void_p), ("equity_room", ctypes.c_uint64),
+                ("trades", ctypes.c_void_p), ("trades_room", ctypes.c_uint64),
+                ("lists", ctypes.POINTER(ReportListC)), ("list_count", ctypes.c_uint64),
+                ("replay", ctypes.c_void_p), ("replay_size", ctypes.c_uint64)] + [
+        (name, ctypes.c_uint64) for name in
+        ("text_used", "equity_size", "equity_rows", "trades_size", "trades_rows", "list_rows", "replay_used")] + [
+        (name, ctypes.c_double) for name in ("gains", "losses", "profit")]
+
+
+class _EngineRows(_SinkReportDiagnostics):
+    """What the strict reader finds in a report file, from the engine that wrote it.
+
+    The engine proved each row while it wrote the file, and it has the digest of all of them. So
+    nobody reads a number here: the library hands over the lines as the report's rows, one pass
+    over the bytes gives their digest, and the sums and the two end points are the engine's own."""
+
+    fd_mode = True  # _sink_summary takes the sums from .summary, as beside a descriptor
+
+    def __init__(self, take, lib, state, report):
+        super().__init__()
+        self.take, self.summary, ends = take, ReportSinkSummaryC(), ReportSinkDiagnosticsC()
+        for ask, answer in ((lib.strategy_report_sink_summary_v1, self.summary),
+                            (lib.strategy_report_sink_diagnostics_v1, ends)):
+            answer.struct_size, answer.version = ctypes.sizeof(answer), 1
+            if ask(state, ctypes.byref(answer)) != 0 or answer.complete != 1:
+                raise _engine_invariant("the engine has no sums of this report")
+        # A profit that is missing in its row still counts in these two.
+        self.summary.wins = report.metrics.all.num_wins
+        self.summary.losses = report.metrics.all.num_losses
+        self.counts = {"T": int(report.total_trades)}
+        self.count_e, self.trade_at_start = int(ends.count_e), ends.trade_at_start == 1
+        if self.count_e:
+            self.first, self.last = (
+                {"time_ms": int(point.time_ms), "equity": _num(point.equity),
+                 "open_profit": _num(point.open_profit)} for point in (ends.first, ends.last))
+
+    def trades(self, reader, sink=None):
+        """Take every row of the file. Nothing is left for a fold."""
+        if (set(reader._counts) - set("OVK") != {"E", "T"}
+                or not isinstance(reader._file, _UncachedSinkFile)):
+            raise _engine_invariant("the report file has rows of other kinds")
+        return self._take_rows(reader, sink)
+
+    def _take_rows(self, reader, sink):
+        import pf_sink
+        file, digest, counts = reader._file, reader._hash, reader._counts
+        places = [ctypes.create_string_buffer(_ROWS_ROOM) for _ in range(2)]
+        rows = ReportRowsC(struct_size=ctypes.sizeof(ReportRowsC), version=1,
+                           equity=ctypes.addressof(places[0]), equity_room=_ROWS_ROOM,
+                           trades=ctypes.addressof(places[1]), trades_room=_ROWS_ROOM)
+        outputs = sink._fused_outputs
+        if outputs is not None:
+            lists = outputs.lists(places)
+            rows.lists, rows.list_count = lists, len(lists)
+        rest = b""
+        while not reader.complete:
+            text = rest + file.read(file.window - file.position % file.window)
+            used, result = 0, _ROWS_NO_ROOM
+            while result == _ROWS_NO_ROOM:
+                rows.text = ctypes.cast(text, ctypes.c_void_p).value + used
+                rows.text_size = len(text) - used
+                if sink.replay is not None:
+                    sink.replay.give(rows)
+                result = self.take(ctypes.byref(rows))
+                if sink.replay is not None:
+                    sink.replay.taken(rows)
+                used += rows.text_used
+                for tag, name, place, size, count in (
+                        ("E", "equity", places[0], rows.equity_size, rows.equity_rows),
+                        ("T", "trades", places[1], rows.trades_size, rows.trades_rows)):
+                    if count:
+                        counts[tag] += count
+                        _append_rows(sink, name, ctypes.string_at(place, size - 1), count)
+                if rows.list_rows:
+                    counts["O"] += rows.list_rows
+                    outputs.take(lists, rows.list_rows)
+                if result == _ROWS_OTHER_LINE and text[used:used + 3] in (b'["V', b'["K', b'["O'):
+                    # A report shows these in other words than the file.
+                    end = text.index(b"\n", used) + 1
+                    record = reader._parser.parse(text[used:end])
+                    counts[record.tag] += 1
+                    sink._append_output_record(record)
+                    used, result = end, _ROWS_NO_ROOM
+            digest.update(memoryview(text)[:used])
+            rest = text[used:]
+            if result or file.position == file.size or len(rest) > pf_sink.MAX_LINE_BYTES:
+                # The strict reader takes the trailer. A row that the library left is not for this way.
+                file.position -= len(rest)
+                rest = b""
+                if next(reader, None) is not None:
+                    raise _engine_invariant("the report file has a row that the library doesn't take")
+        yield from ()
+
+
+def _append_rows(sink, name, text, count):
+    """Rows for one of the two columns of the report, with the refusals of its other writers."""
+    column = getattr(sink, f"_{name}_spool")
+    if sink.named or column is None or getattr(sink, f"_{name}_spool_failed"):
+        return
+    try:
+        column.append_ascii(text, row_count=count)
+    except Exception as error:
+        setattr(sink, f"_{name}_spool_failed", True)
+        sink._remember_spool_failure(error)
+
+
+def _take_engine_rows(sink, lib, state, report):
+    """Whether the file is the one that the engine wrote, to the byte, and its rows are taken.
+
+    If not, nothing is taken: the strict reader then goes through the file from its start. It has
+    the words for what is wrong, and it reads the rows that are not for this way."""
+    take = getattr(lib, "pf_report_rows_take_v1", None)
+    if take is None or type(sink) is not _ReportSink:
+        return False
+    take.restype, take.argtypes = ctypes.c_int, [ctypes.POINTER(ReportRowsC)]
+    from pf_sink import ReplaySinkFormatError
+    with suppress(OSError, RunFailure, ReplaySinkFormatError):
+        sink._verify_fused(lib, state, report, _EngineRows(take, lib, state, report))
+        if sink.summary_failure is None:
+            if sink.replay is not None:
+                sink.replay.verify(lib, state, sink)
+            return True
+    if sink.replay is not None:
+        sink.replay.restart()
+    with suppress(Exception):
+        sink._close_fused_artifacts()
+    vars(sink).pop("_window_budget", None)
+    sink._spool_failure = sink._fused_outputs = sink._equity_spool = sink._trades_spool = None
+    sink._spool_open_failure = sink._equity_spool_failed = sink._trades_spool_failed = False
+    return False
+
+
+# --- The memory of the whole program ------------------------------------------
+#
+# --memory-plan prints the most memory a run can need, part by part, and runs nothing.
+# The number is a line in the counts of the bars: a fixed size, and so many bytes for
+# each bar, symbol and feed. It needs no bar file, and the same command names the same
+# number each time. A part may be a little high, never low; what the engine does not count
+# in full is named under "open". Two more numbers are for the container around the program:
+# one for a machine whose files lie in memory too, one for a machine with a disk.
+#
+# --process-memory-limit keeps the run inside a limit; "auto" takes the number itself. Only a
+# limit without room for the program, its bars and a room to work in is refused. The minimum is
+# larger: all that is counted has room there, with the engine's smallest stores. Of what a limit
+# leaves above it the stores get half, or all but 16 MiB when that is more; the rest stays free
+# for what the script makes while it runs. The system refuses private memory beyond the limit.
+#
+# In the closed profile no file may grow. Its work files lie in the scratch area that the
+# caller makes, and its report goes out in pieces. So the area is a part of the number, and
+# the plan names the size that it should have as scratch_area_bytes.
+#
+# --work-file-limit hands the engine the most bytes that a run's work files may hold. The engine
+# sums only its own files, so this program sums all of them before it writes to one of its own.
+# --memory-record leaves one line about the run in a file, with or without a limit.
+#
+# Closed trades grow in files, not in memory. The plan has room for one on each bar of the chart,
+# or for as many as --closed-trades says.
+#
+# --container-memory-limit is one number for a container whose files lie in its memory, or "auto"
+# for the limit that the system has set. The program and all files of the run share it, a report
+# that goes into a file among them, and what no run can do without comes first. Where all these files
+# lie on a disk they take none of it, and the program has their share too.
+#
+# --work-files memory makes every work file one without a folder, whose bytes are memory on every
+# machine. So nothing of the run goes to a disk, and a container has to have room for all of it.
+
+_CONTAINER_GROUP = "/sys/fs/cgroup"  # where the system shows the limits of this container
+_MEBIBYTE = 1024 * 1024
+_STACK_BYTES = 8 * _MEBIBYTE  # the usual soft limit, counted whole
+# What the program holds at its start beside its files and its stack. Two starts differ by
+# some MiB, so this is one size with room; a start that holds more counts with all of it.
+_PROGRAM_START_BYTES = 64 * _MEBIBYTE
+# What a run has to work in at the least, above the program and its bars. When it is full, the heap
+# goes to a work file and the run goes on. The largest matrices take 5 MB of it at once.
+_WORK_ROOM_BYTES = 12 * _MEBIBYTE
+_SCRIPT_BYTES = 16 * _MEBIBYTE  # free in the number, for what the script makes up
+# What the number adds to the minimum: that, and more for the engine's stores. With the smallest
+# stores a run gives the same report, but it can take many times as long.
+_FREE_BYTES = _SCRIPT_BYTES + 48 * _MEBIBYTE
+_READING_BYTES = _MEBIBYTE  # the text and the batch of rows while one bar file is read
+_FAILURE_RESERVE_BYTES = 2 * _MEBIBYTE  # given back first, so that a failure can still be written
+# The engine's writers on a report file or descriptor and that file's path, as the engine counts
+# them (src/memory_plan.cpp). They are attached only after it has answered.
+_REPORT_WRITER_BYTES = 2 * (_MEBIBYTE + 128 * 1024) + 64 * 1024 + 1
+# A bar is a row of 48 bytes, in a feed with its close time. The engine copies the chart
+# symbol's own feeds. Beside an auxiliary feed it copies the chart instead, so that feed
+# counts at least as many bars as the chart.
+_BAR_BYTES = 48
+_FEED_BAR_BYTES = 48 + 8
+_OWN_FEED_BAR_BYTES = 48 + 8 + 48
+_AUX_BAR_BYTES = 48 + 48
+_AUX_WINDOW_BYTES = 256 * 1024  # the engine's windows beside an auxiliary feed
+# The closed profile's tables have two roots of 16 bytes for each bar of the chart, in whole pages
+# (docs/pages/scratch-tables.md). The engine counts the rest of them.
+_TABLE_BAR_BYTES = 2 * 16
+# A symbol of the index: its text, its facts and session days in Python and in the engine.
+_SYMBOL_FACTS = 1024
+_SYMBOL_BYTES = 384 * 1024
+_FEED_BYTES = 64 * 1024  # its names and record, and its two arrays rounded up to pages
+_MANY_BARS = 1 << 30  # from far fewer on, the engine's answer stays the same
+# What a container holds beside this program: the shell that waits and the system's own pages,
+# small files and the rounding of all files, and the second Python of a report channel. The library
+# and the generated source lie there too.
+_CONTAINER_BYTES = 8 * _MEBIBYTE
+_SMALL_FILES_BYTES = 4 * _MEBIBYTE
+_CHANNEL_BYTES = 48 * _MEBIBYTE
+# This much of the small files is for the orders, lots and exits of a usual script. What a run can
+# have above it counts by itself.
+_SMALL_LIVE_BYTES = _MEBIBYTE
+# The closed profile's scratch area is never smaller. Every work file takes whole MiB of it from
+# its first byte on, and the engine can have 30 of its own open at one time.
+_LEAST_AREA_BYTES = 128 * _MEBIBYTE
+# What a bar of the chart leaves in files, and a closed trade. In work files: the engine's row, and
+# its text in the report sink's file, in a list file of the report and in the finished report
+# before it goes out. In the report: a point of the equity curve, and the trade. A recorded value
+# is a text of up to 24 bytes; the engine keeps no other row of it beside a sink, so a series adds
+# one text for each of these files. The engine names what long names, and names that the script
+# makes, leave beside a trade, and what of a trade goes back while the run goes on. Up to a MiB of
+# its row, and one of its names, waits for that in the small files.
+_CHART_BAR_WORK_BYTES = 192
+_CHART_BAR_REPORT_BYTES = 64
+_TRADE_WORK_BYTES = 1664
+_TRADE_REPORT_BYTES = 640
+_SERIES_REPORT_BYTES = 24
+_SERIES_WORK_BYTES = 3 * _SERIES_REPORT_BYTES
+# What a bar of another feed leaves in work files. Beside an auxiliary feed, which counts at least
+# as many bars as the chart, the numbers of the first and last row of each chart bar lie there.
+_FEED_BAR_ROOM_BYTES = 8
+_AUX_BAR_ROOM_BYTES = 2 * 8
+_WORK_FILE_VARIABLE = "PINEFORGE_WORK_FILE_LIMIT_BYTES"
+_HEAP_FILE_VARIABLE = "PINEFORGE_HEAP_FILES"
+_WORK_FILE_STEP_BYTES = 15 * 64 * 1024  # WorkFiles::step in include/pineforge/detail/work_files.hpp
+# The bits of open_places in src/memory_plan.hpp: where a run can go above the count.
+_OPEN_PLACES = {
+    0: "exit names", 1: "exits on open lots", 2: "session texts", 3: "text patterns",
+    4: "open lots", 6: "ids or comments", 7: "waiting orders",
+    8: "objects of the script's own types, texts in lists", 9: "removed drawings"}
+# LiveMemory::names_sentence in include/pineforge/detail/live_memory.hpp.
+_NAMES_SENTENCE = re.compile("names and comments of more than [^;]+")
+_PLANNED_CHANNEL = frozenset()  # the options of a report channel, when a plan stands beside one
+_PROCESS_MEMORY = None
+
+
+class MemoryPlanInputC(ctypes.Structure):
+    """Exact pf_memory_plan_input_v1: what run_backtest_full will be called with."""
+    _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32),
+                ("chart_bars", ctypes.c_int64), ("input_tf", ctypes.c_char_p),
+                ("script_tf", ctypes.c_char_p), ("bar_magnifier", ctypes.c_int32),
+                ("magnifier_samples", ctypes.c_int32), ("reserved", ctypes.c_uint64 * 4)]
+
+
+class MemoryPlanC(ctypes.Structure):
+    """Exact pf_memory_plan_v1: the engine's own parts in bytes."""
+    _fields_ = [("struct_size", ctypes.c_uint32), ("version", ctypes.c_uint32)] + [
+        (name, ctypes.c_uint64) for name in
+        ("store_minimum_bytes", "store_bytes", "fixed_bytes", "feed_bytes", "request_bytes",
+         "position_bytes", "order_bytes", "script_bytes")] + [
+        ("open_places", ctypes.c_uint32), ("open_lots", ctypes.c_uint32),
+        ("list_bytes", ctypes.c_uint64), ("chart_bar_text_bytes", ctypes.c_uint64),
+        ("chart_bar_row_bytes", ctypes.c_uint64), ("live_file_bytes", ctypes.c_uint64),
+        ("trade_name_bytes", ctypes.c_uint64), ("trade_returned_bytes", ctypes.c_uint32),
+        ("reserved", ctypes.c_uint32)]
+
+
+class _MemoryPlanned(Exception):
+    """The plan is complete: its one line is the answer and nothing runs."""
+
+
+class _ProcessMemory:
+    """The memory parts of one main() call; idle unless an option asks for them."""
+
+    def __enter__(self):
+        global _PROCESS_MEMORY, _PLANNED_CHANNEL
+        self.previous, _PROCESS_MEMORY = _PROCESS_MEMORY, self
+        self.channel, _PLANNED_CHANNEL = _PLANNED_CHANNEL, frozenset()
+        self.planning = self.closed = False
+        self.limit = self.store_limit = self.number = self.reserve = None
+        self.record = self.code = self.trades = None
+        self.library, self.moved_before = None, (0, 0)
+        self.pages = None  # the count of those that wait for a disk, from the first write on
+        self.chart_rows = self.aux_rows = self.own_rows = self.feeds = 0
+        self.symbol_rows = []
+        self.csv_rows = {}  # of each CSV file, by its path
+        self.bar_files = self.series = 0
+        self.program = self.outside = self.engine = self.places = 0
+        self.store_minimum = self.store_most = self.store_bytes = 0
+        self.arena = self.report = self.windows = self.outputs = 0
+        self.warning_text = self.warning_rows = 0
+        self.live_work = self.live_report = 0
+        self.closed_trades = self.trades_made = 0  # that have room in the files, and of this run
+        self.trade_work = _TRADE_WORK_BYTES
+        self.has_sink = self.rows_returned = self.counts_files = self.makes_no_file = False
+        self.contained, self.container, self.file_share, self.channel_share = False, None, None, None
+        self.capped = False  # in its container a smaller number of the caller holds the program
+        # The disks that hold every file of a run with a limit, and the bytes of the bar files that
+        # are memory beside them.
+        self.disks, self.memory_files = set(), 0
+        # What a container that the system has limited leaves to this program and the folder for what
+        # has no room there, the limit that held the engine, and the words of a run that ends there.
+        self.room = self.folder = self.held = self.full = None
+        self.sizes_only = False  # reads no CSV file, so that only bar_files is right
+        self.usual_container = self.smallest_container = self.command_files = self.wanted_container = 0
+        self.bare_container = self.trade_container = self.refused_below = self.taken = 0
+        self.made_area = self.named_area = 0
+        self.host_limits = []
+        self.host_files = {name: os.environ.get(name)
+                           for name in (_WORK_FILE_VARIABLE, _WORK_PLACE_VARIABLE, _HEAP_FILE_VARIABLE)}
+        self.file_most = self.files_refused = None
+        self.named_files, self.files_before = [], {}
+        self.files_peak, self.files_unseen = 0, _WORK_FILE_STEP_BYTES  # the engine writes first
+        return self
+
+    def __exit__(self, kind, error, tb):
+        global _PROCESS_MEMORY
+        _PROCESS_MEMORY = self.previous
+        self.free_reserve()
+        if self.host_limits:
+            import resource
+            for name, values in self.host_limits:
+                resource.setrlimit(name, values)
+        for name, value in self.host_files.items():
+            if value is not None:
+                os.environ[name] = value
+            else:
+                os.environ.pop(name, None)
+        if self.record is not None:
+            self.write_record()
+        return False
+
+    def free_reserve(self):
+        reserve, self.reserve = self.reserve, None
+        if reserve is not None:
+            reserve.close()
+
+    def start_record(self, path):
+        """Empty the file now, so that it stays empty when the program dies without a word."""
+        try:
+            with open(path, "w"):
+                self.record = os.path.abspath(path)
+        except (OSError, ValueError) as error:
+            raise _request_invalid(f"error: --memory-record: {path}: "
+                                   f"{getattr(error, 'strerror', None) or error}",
+                                   "arguments") from None
+
+    def moved(self):
+        """How much of this program's memory has gone to files so far, in bytes and in steps. A
+        library that is too old for that has no such function."""
+        moved_bytes, moves = ctypes.c_uint64(), ctypes.c_uint64()
+        ask = getattr(self.library, "pf_heap_files_v1", None)
+        if ask is not None:
+            ask(None, ctypes.byref(moved_bytes), ctypes.byref(moves), None)
+        return moved_bytes.value, moves.value
+
+    def write_record(self):
+        """One line about the call that ends here, after its last byte. The peak is read last."""
+        planned = self.number is not None
+        line = {"version": 1, "number_bytes": self.number,
+                "limit_bytes": self.limit if self.held is None else self.held,
+                "peak_bytes": None, "chart_bars": self.chart_rows if planned else None,
+                "feed_bars": self.symbol_rows,
+                "trades": self.trades if self.code is None else None,
+                "open_places": self.places if planned else None, "code": self.code}
+        moved_bytes, moves = (now - before for now, before in zip(self.moved(), self.moved_before))
+        if moves:  # only a run whose memory went to files says so
+            line.update(moved_bytes=moved_bytes, moves=moves)
+        try:
+            with open(self.record, "w", encoding="ascii") as out:
+                with suppress(OSError, KeyError):
+                    line["peak_bytes"] = _memory_status()[1]
+                out.write(json.dumps(line, separators=(",", ":")) + "\n")
+        except OSError as error:
+            _write_diagnostic(f"run_json: the memory record could not be written: {error}\n")
+
+    def count_bars(self, rows):
+        """Bars that a plan was only told of: their file would be a binary one."""
+        self.bar_files += _BAR_BYTES * rows
+        return rows
+
+    def count_file(self, path, binary, load):
+        """The rows of a bar file, from its size or from its lines as the loader counts them.
+        What is wrong with a file that can't be read is left to the loader's own words."""
+        try:
+            info = os.stat(path)
+            if not stat.S_ISREG(info.st_mode):
+                raise _request_invalid(f"error: a memory plan needs regular bar files, got {path}",
+                                       "arguments")
+            self.bar_files += info.st_size
+            if self.disks and not _lies_on_disk(path, info, self.disks):
+                self.memory_files += info.st_size
+            if binary or self.sizes_only:
+                return info.st_size // ctypes.sizeof(BarC)
+            with open(path, "rb", buffering=0) as file:
+                source = _CountedLines(file)
+                source.count()
+                self.csv_rows[os.fspath(path)] = source.rows
+                return source.rows
+        except OSError:
+            load(path)
+            raise
+
+    def count_files(self, args):
+        """The bars of every file, also of one that the script never asks for, or the numbers
+        that a plan takes in their place. Returns the index's groups without their bars."""
+        binary = args.ohlcv_bin is not None
+        chart = args.ohlcv_bin if binary else args.ohlcv
+        if chart is None:
+            self.chart_rows = self.count_bars(args.chart_bars or 0)
+        elif args.chart_bars is None:
+            self.chart_rows = self.count_file(chart, binary, load_bars_bin if binary else load_bars)
+        else:
+            raise _request_invalid("error: --chart-bars stands in place of a chart file, not "
+                                   "beside one", "arguments", exit_status=2)
+        self.closed_trades = self.chart_rows if args.closed_trades is None else args.closed_trades
+        if args.aux_security_feed is not None:
+            rows = self.count_file(args.aux_security_feed, False, lambda path: _AuxSecurityFeed(
+                load_strategy(args.so), path, args.aux_security_input_tf))
+            self.aux_rows = max(rows, self.chart_rows)
+        elif args.aux_bars:
+            self.aux_rows = self.count_bars(max(args.aux_bars, self.chart_rows))
+        if args.symbol_feeds is None:
+            return []
+        bars, closes = (BarC * 0)(), (ctypes.c_int64 * 0)()
+
+        def count(file, symbol, tf):
+            if isinstance(file, int):
+                rows = self.count_bars(file)
+            elif file.suffix == ".bin":
+                rows = self.count_file(file, True, lambda path: load_bars_bin(path, feed=True))
+            else:
+                rows = self.count_file(file, False,
+                                       lambda path: _load_symbol_feed(path, symbol, tf))
+            return {"timeframe": tf, "bars": bars, "close_ms": closes, "n": 0, "rows": rows}
+
+        groups = _load_index_feeds(args.symbol_feeds, _read_symbol_index(args.symbol_feeds),
+                                   None, None, args.max_symbol_feeds, count)
+        named, own = _split_feed_groups(groups)
+        if sum(len(one["facts"]) for one in named) > _SYMBOL_FACTS * len(named):
+            raise _request_invalid(f"error: a memory plan counts {_SYMBOL_FACTS} facts and session "
+                                   "days for each symbol of the index, which has more",
+                                   "arguments")
+        self.symbol_rows = [sum(feed["rows"] for feed in one["feeds"]) for one in named]
+        self.own_rows = sum(feed["rows"] for feed in own)
+        self.feeds = sum(len(one["feeds"]) for one in groups)
+        return groups
+
+    def ask_engine(self, lib, state, magnifier):
+        """The engine's own part. It is asked once, before a bar is there: for so many bars that
+        more change nothing, and with both timeframes open. What bars and feeds add to it has a
+        fixed size for each one in counts(), and an auxiliary feed its windows here."""
+        self.library = lib
+        self.moved_before = self.moved()
+        plan = _engine_memory_plan(lib, state, MemoryPlanInputC(
+            ctypes.sizeof(MemoryPlanInputC), 1, _MANY_BARS, None, None, *magnifier))
+        self.engine = (plan.fixed_bytes + plan.request_bytes + plan.position_bytes
+                       + plan.order_bytes + plan.script_bytes + plan.list_bytes + plan.feed_bytes
+                       + _AUX_WINDOW_BYTES)
+        self.store_minimum, self.store_most = plan.store_minimum_bytes, plan.store_bytes
+        if self.store_limit is not None:  # a smaller total gives way to that one (_apply_memory_limit)
+            self.store_limit = max(self.store_limit, self.store_minimum)
+        self.places = plan.open_places
+        # The run's warnings can hold a list with a row for each bar of the chart.
+        self.warning_text, self.warning_rows = plan.chart_bar_text_bytes, plan.chart_bar_row_bytes
+        whole_trade = _TRADE_WORK_BYTES + plan.trade_name_bytes
+        self.rows_returned = self.has_sink and plan.trade_returned_bytes > 0
+        self.trade_work = whole_trade - (plan.trade_returned_bytes if self.rows_returned else 0)
+        # The most that waiting orders, open lots and their exits hold in work files, and a row for
+        # each lot that is open when the run ends, which then is like a closed trade. The rows of
+        # the last fill have not gone back yet, and it can close them all.
+        work = plan.live_file_bytes + plan.open_lots * whole_trade
+        text = plan.open_lots * self.trade_report()
+        room = min(work, _SMALL_LIVE_BYTES)
+        self.live_work, self.live_report = work - room, max(0, text - (_SMALL_LIVE_BYTES - room))
+
+    def count_report(self, lib, state, args):
+        """The runner's own part of the result: files, text and recorded outputs."""
+        if args.outputs:
+            self.series = max(0, int(lib.strategy_outputs_series_count(state)))
+            # The manifest is held as bytes, parsed and encoded again. Every column
+            # is read in blocks of 4,096 rows, times included.
+            self.outputs = (12 * len(_outputs_manifest(lib, state))
+                            + (3 + self.series) * 128 * 1024 + _MEBIBYTE)
+        # Where the run makes no file, the list of the warnings stays in the engine's.
+        self.makes_no_file = self.closed or args.report_sink_fd is not None
+        if args.report_sink_fd is not None and not self.warning_text:
+            self.report = _MEBIBYTE  # a summary; the rows go to the descriptor
+        elif self.makes_no_file:
+            # The rows stay in the run. One 1 MiB piece on its way out exists as text,
+            # encoded and once more as its unsent rest, beside a batch of 256 KiB, joined and in
+            # parts, and up to 4,096 short texts.
+            self.report = 4 * _MEBIBYTE
+        else:
+            budget = _ArtifactWindowBudget()
+            budget.declare_series(self.series + bool(self.warning_text))
+            self.windows = budget.worst_case_bytes
+            # One 1 MiB piece on its way out exists as bytes, as text and encoded.
+            self.report = self.windows + 3 * _MEBIBYTE
+        if self.has_sink:
+            self.report += _REPORT_WRITER_BYTES
+        self.count_command_files(args)
+        arena = os.environ.get("PF_SCRATCH_ARENA_BYTES", "")
+        self.arena = self.made_area = int(arena) if arena.isascii() and arena.isdecimal() else 0
+        if self.closed and not self.arena:  # a plan before the caller has made the area
+            self.arena = self.scratch_area()
+
+    def count_command_files(self, args):
+        for path in filter(None, (args.so, args.generated_cpp)):
+            with suppress(OSError):
+                self.command_files += os.path.getsize(path)
+
+    def measure_program(self, limited):
+        """The program's own files and its stack as far as it may grow, with one fixed size for
+        everything else it holds, or the most that it has used by now when that is more: Python
+        reads its source at the start."""
+        import gc
+        import resource  # noqa: F401  (only a limit uses it, but every mode counts its file)
+        if limited:
+            self.reserve = mmap.mmap(-1, _FAILURE_RESERVE_BYTES,
+                                     flags=mmap.MAP_PRIVATE | mmap.MAP_ANONYMOUS)
+        gc.collect()
+        trim = getattr(ctypes.CDLL(None), "malloc_trim", None)
+        if trim is not None:
+            trim(ctypes.c_size_t(0))
+        held, files, self.outside, highest = _program_bytes()
+        held = max(held, highest - files - _STACK_BYTES)
+        self.program = files + _STACK_BYTES + max(held, _PROGRAM_START_BYTES)
+
+    def counts(self):
+        """(bytes for each one, how many) of everything that the number grows with."""
+        tables = _TABLE_BAR_BYTES if self.closed else 0
+        return {"chart_bar_bytes": (_BAR_BYTES + tables, self.chart_rows),
+                "closed_trade_bytes": (0, self.closed_trades),
+                "feed_bar_bytes": (_FEED_BAR_BYTES, sum(self.symbol_rows)),
+                "own_feed_bar_bytes": (_OWN_FEED_BAR_BYTES, self.own_rows),
+                "aux_bar_bytes": (_AUX_BAR_BYTES, self.aux_rows),
+                "symbol_bytes": (_SYMBOL_BYTES, len(self.symbol_rows)),
+                "feed_bytes": (_FEED_BYTES, self.feeds)}
+
+    def counted(self):
+        """All of these, and the closed profile's scratch area, which grows with the bars too."""
+        return (sum(each * many for each, many in self.counts().values())
+                + (self.arena if self.closed else 0))
+
+    def parts(self):
+        """Everything but the stores, in print order. The spare is 2 MiB and a fiftieth, rounded
+        down for the fixed parts and for the counted ones on their own, so that the sum stays
+        the line that the formula states. It also raises the fixed bytes of that line, the
+        stores among them, to whole MiB."""
+        counted = self.counted()
+        parts = {"program": self.program, "bars": counted - (self.arena if self.closed else 0),
+                 "reading": _READING_BYTES, "engine": self.engine, "arena": self.arena,
+                 "report": self.report, "outputs": self.outputs}
+        fixed = sum(parts.values()) - counted
+        spare = 2 * _MEBIBYTE + fixed // 50
+        stores = self.store_minimum if self.store_limit is None else self.store_limit
+        parts["spare"] = _whole_mebibytes(fixed + spare + stores) - fixed - stores + counted // 50
+        return parts
+
+    def minimum(self):
+        """The size from which on all that is counted has room in memory, with the smallest stores."""
+        return sum(self.parts().values()) + self.store_minimum
+
+    def floor_parts(self):
+        """What no run can do without: the program, its bars and a room to work in, with the scratch
+        area that a closed run was given. Python makes the report, so its part of it stays too."""
+        parts = self.parts()
+        kept = ("program", "bars", "reading", "arena", "report", "outputs")
+        return {**{name: parts[name] for name in kept}, "room to work": _WORK_ROOM_BYTES}
+
+    def floor(self):
+        """Below this size no run starts. What finds no room there goes to a disk, so nobody is
+        refused for what a run could need at the worst."""
+        return min(self.minimum(), sum(self.floor_parts().values()))
+
+    def total(self):
+        """What the run may use at most: the minimum and what it leaves free, or the stores' own
+        limit and what stays free for the script."""
+        if self.store_limit is None:
+            return self.minimum() + _FREE_BYTES
+        return self.minimum() - self.store_minimum + self.store_limit + _SCRIPT_BYTES
+
+    def work_bar(self):
+        """What a bar of the chart leaves in the run's own files. The list of the warnings lies
+        there as the engine's rows and text and, where the run makes files for its report, in a
+        list file and in the finished report."""
+        return (_CHART_BAR_WORK_BYTES + _SERIES_WORK_BYTES * self.series
+                + self.warning_rows + (0 if self.makes_no_file else 2 * self.warning_text))
+
+    def work_files(self):
+        """What the run's own files may hold while it goes on."""
+        return (_FEED_BAR_ROOM_BYTES * (sum(self.symbol_rows) + self.own_rows)
+                + _AUX_BAR_ROOM_BYTES * self.aux_rows
+                + self.work_bar() * self.chart_rows + self.trade_work * self.closed_trades
+                + self.live_work)
+
+    def report_text(self):
+        """The text of the report where it is held as a whole."""
+        return (self.report_bar() * self.chart_rows + self.trade_report() * self.closed_trades
+                + self.live_report)
+
+    def file_limit(self):
+        """All room for the run's own files. The report is written when the engine's files are
+        gone, so until then they can have its room too. Beside a list that stays with the engine
+        both are there at once, each in its own room."""
+        return _SMALL_FILES_BYTES + self.work_files() + self.report_text()
+
+    def scratch_area(self):
+        """The size that the closed profile's scratch area should have, for these files."""
+        return max(_LEAST_AREA_BYTES, _whole_mebibytes(_SMALL_FILES_BYTES + self.work_files()))
+
+    def report_bar(self):
+        """What a bar of the chart adds to the text of the report. The closed profile never holds
+        that text as a whole: it writes the report from the run's rows, in pieces. Only a report
+        channel keeps a copy of it. Rows that go to a descriptor in its place are shorter."""
+        if self.closed and not self.channel:
+            return 0
+        return _CHART_BAR_REPORT_BYTES + _SERIES_REPORT_BYTES * self.series + self.warning_text
+
+    def trade_report(self):
+        """The same for a closed trade."""
+        return 0 if self.closed and not self.channel else _TRADE_REPORT_BYTES
+
+    def files(self):
+        """All files of the run: the bars, its own files and the report. In the closed profile
+        only the bars are files, and the copy of the report that a report channel keeps."""
+        own = 0 if self.closed else self.work_files()
+        return self.bar_files + own + self.report_text()
+
+    def trade_files(self):
+        """What a closed trade adds to them."""
+        return self.trade_report() + (0 if self.closed else self.trade_work)
+
+    def beside_program(self):
+        """What the container holds beside this program."""
+        return (_CONTAINER_BYTES + _SMALL_FILES_BYTES + self.command_files
+                + (_CHANNEL_BYTES if self.channel else 0))
+
+    def count_containers(self):
+        """For a container whose files lie in memory: the size with room for all closed trades that
+        are counted, the one with room for none, what each of them adds, and the size below which
+        nothing starts."""
+        def with_room():
+            return _whole_mebibytes(self.total() + self.beside_program() + self.files())
+
+        self.usual_container = with_room()
+        # What neither the program nor the run's own files get, with what lifts this size to whole
+        # MiB, so that there both shares are the usual numbers.
+        self.taken = self.usual_container - self.number - self.files() + self.bar_files
+        # An area of the size that a plan names follows the counts. One of another size stays as it is.
+        area, trades = self.arena, self.closed_trades
+        follows = self.closed and area == self.scratch_area()
+        memory = self.trade_work if follows else 0
+        self.trade_container = self.trade_files() + memory - (-memory // 50)
+        if follows:
+            self.arena = _LEAST_AREA_BYTES
+        self.refused_below = _whole_mebibytes(self.taken + self.floor())
+        self.closed_trades = 0
+        if follows:
+            self.arena = self.scratch_area()
+        self.bare_container = with_room()
+        self.arena, self.closed_trades = area, trades
+        self.wanted_container = self.usual_container
+        if self.disks:  # of all files only the bars that are memory take room there
+            self.wanted_container = _whole_mebibytes(self.number + self.beside_program() + self.memory_files)
+            self.taken = self.wanted_container - self.number
+
+    def share_container(self):
+        """First come the program with its smallest stores, the bar files and the small files, and
+        what lies beside the program. The program and the files share the rest, each with the room
+        that a plan names for it. In a container that is too small for the first part the program
+        gets what is left. Beside a report channel the files share theirs once more: the program
+        that watches the run keeps a copy of the report until it is whole. That copy has a report's
+        room and half of the small files. Files on a disk take no memory of the container, because
+        the system can write their pages back at any time: there the program has all of the rest."""
+        if self.disks:
+            self.limit = max(0, self.container - self.taken)
+            self.smallest_container = _whole_mebibytes(self.taken + self.floor())
+            return
+        asked = self.limit  # by the caller, for the program alone
+        least, trades = self.minimum(), self.files() - self.bar_files
+        room = max(0, self.number - least)
+        if self.closed:  # its work files lie in the area, which is a part of its number
+            self.arena = _LEAST_AREA_BYTES
+            trades, least = trades + least - self.minimum(), self.minimum()
+        left = max(0, self.container - self.taken)
+        rest = max(0, left - least)
+        files_get = rest - _part(rest, room, trades)
+        copy = self.report_text()
+        copy_gets = _part(files_get, copy, trades - copy) if self.channel else 0
+        run_gets = files_get - copy_gets
+        if self.closed:
+            # The largest area, in whole MiB, that fits with its spare.
+            self.arena += (run_gets * 50 // 51 // _MEBIBYTE + 1) * _MEBIBYTE
+            while self.arena > _LEAST_AREA_BYTES and self.minimum() > least + run_gets:
+                self.arena -= _MEBIBYTE
+            self.named_area, self.arena = self.arena, self.made_area or self.arena
+            self.number, least = self.total(), self.minimum()
+            # A larger area than that one takes from the copy.
+            copy_gets = min(copy_gets, max(0, left - least))
+            files_get, run_gets = copy_gets, 0
+        small = _SMALL_FILES_BYTES // 2 if self.channel else 0
+        self.limit = left - files_get
+        self.file_share, self.channel_share = _SMALL_FILES_BYTES - small + run_gets, small + copy_gets
+        self.smallest_container = _whole_mebibytes(self.taken + self.floor())
+        # What the program may not have the files get. A container that is too small is refused as such.
+        self.capped = asked is not None and asked < self.limit and self.container >= self.smallest_container
+        if self.capped:
+            self.file_share += self.limit - asked
+            self.limit = asked
+
+    def tell_channel(self):
+        """The program that watches the run holds its copy of the report to that share. The size of
+        the container is for its own sentence. It reads both before the first byte of a report."""
+        fd = int(os.environ.pop("PINEFORGE_REPORT_SHARE_FD"))
+        os.write(fd, f"{self.channel_share} {self.container}".encode("ascii"))
+        os.close(fd)
+
+    def limit_work_files(self, most):
+        """The engine finds its limit as a plain number in the environment, where a run starts. It
+        finds none where the plan's own number stands here only to be compared. The files of a closed
+        run lie in its area. A file without a name that is open by now is the host's."""
+        if not self.closed and not self.counts_files:
+            os.environ[_WORK_FILE_VARIABLE] = str(most)
+        if self.file_most is None:
+            self.files_before = self.open_files()
+        self.file_most = most
+
+    def open_files(self):
+        """The bytes in use of each work file: those open here that have no name any more, and the
+        sinks by their name. Another file in memory is none, it holds rows that count with the
+        stores."""
+        found = []
+        for path in self.named_files:
+            with suppress(OSError):
+                found.append(os.stat(path))
+        for number in os.listdir("/dev/fd"):
+            with suppress(OSError):  # the one that the listing itself had open
+                file, name = os.fstat(int(number)), os.path.realpath(f"/dev/fd/{number}")
+                if not file.st_nlink and (not name.startswith("/memfd:")
+                                          or name.startswith("/memfd:" + _MEMORY_FILE)):
+                    found.append(file)
+        return {(file.st_dev, file.st_ino): file.st_blocks * 512
+                for file in found if stat.S_ISREG(file.st_mode)}
+
+    def admit(self, count):
+        """How much of a write to a file of this program may go in one piece. The run's files are
+        summed again before more than one step could have been added to them."""
+        count = min(count, _WORK_FILE_STEP_BYTES)
+        if self.files_refused is None and self.files_unseen + count > _WORK_FILE_STEP_BYTES:
+            self.sum_files(count)
+        self.refuse_files()
+        self.files_unseen += count
+        return count
+
+    def sum_files(self, requested, more=0, stage="assembly", artifact="json"):
+        """All files of the run as they stand, and what comes with them."""
+        used = more + sum(size for file, size in self.open_files().items() if file not in self.files_before)
+        self.files_peak, self.files_unseen = max(self.files_peak, used), 0
+        if used > self.file_most and not self.counts_files:
+            self.files_refused = {
+                "resource": "scratch_bytes", "stage": stage, "artifact": artifact,
+                "limit": self.file_most, "used": used, "requested": requested, "peak": self.files_peak}
+
+    def compare_with_plan(self):
+        """A run that has more in its files than its plan had room for goes on, and says so in one line."""
+        if self.counts_files and self.files_peak > self.file_most:
+            counted, made = self.closed_trades, self.trades_made
+            print(f"run_json: the files of this run take {_in_mebibytes(self.files_peak)}, and its plan had "
+                  f"room for {_in_mebibytes(self.file_most)}."
+                  + (f" The plan reckoned with {counted} closed trades, and the run made {made}: "
+                     "name their number with --closed-trades." if made > counted else ""), file=sys.stderr)
+
+    def run_without_plan(self, why):
+        """It goes on as well when nobody can count it ahead: with bars from a pipe, or an older library."""
+        self.counts_files, self.file_most = False, None
+        print("run_json: the files of this run can't be compared with a plan, because "
+              + str(why).removeprefix("error: "), file=sys.stderr)
+
+    def refuse_files(self):
+        if self.files_refused is not None:  # it stays: no later write of the run goes through
+            raise RunFailure(f"the run's work files need more than their limit of {self.file_most} bytes; "
+                             "raise --work-file-limit", "run_resource_quota_exceeded", self.files_refused)
+
+    def admit_report(self, report):
+        """Whether a report that goes into a file fits beside the files that still stand. Its size
+        is known before its first byte, and this program's own copy is one of those files."""
+        output = _report_file()
+        if output is None:
+            return
+        size, held = _report_size(report), os.fstat(output).st_blocks * 512
+        self.sum_files(size, held + -(-size // 4096) * 4096, "publication", "stdout")
+        self.refuse_files()
+
+    def share_out(self, args):
+        """Give the stores half of what the limit leaves above the minimum, or all but the
+        script's 16 MiB when that is more, and refuse a limit below the floor, or a container."""
+        if self.container is not None and self.container < self.smallest_container and not self.planning:
+            # The size to order comes first. Between the last size here and that one a run starts, but
+            # it ends when its files or its orders need more than their share. Beside a disk closed
+            # trades take nothing of a container.
+            bare = _in_mebibytes(max(self.bare_container, self.smallest_container))
+            trades = "" if self.disks else (
+                f": without one it takes {bare}, and each adds up to {self.trade_container} bytes")
+            raise RunFailure(
+                f"the container has {_in_mebibytes(self.container)}. One{self.enough()}{trades}. Below "
+                f"{_in_mebibytes(self.smallest_container)} the run does not start: "
+                f"{self.named_floor()}, "
+                f"bar files {self.memory_files if self.disks else self.bar_files}, small files "
+                f"{_SMALL_FILES_BYTES}, beside the program {self.beside_program() - _SMALL_FILES_BYTES}; "
+                f"{self.advice()}", "setting_rejected",
+                {"input": "container_memory_limit", "reason": "value_below_minimum",
+                 "minimum_bytes": str(self.smallest_container)})
+        limit = self.number if self.limit is None else self.limit
+        minimum, floor = self.minimum(), self.floor()
+        if limit < floor and not self.planning:
+            raise RunFailure(
+                f"--process-memory-limit: {limit} bytes are too few, this run needs at least "
+                f"{floor}: {self.named_floor()}; {self.advice()}",
+                "setting_rejected",
+                {"input": "process_memory_limit", "reason": "value_below_minimum",
+                 "minimum_bytes": str(floor)})
+        most = self.store_most if self.store_limit is None else self.store_limit
+        others = minimum - self.store_minimum
+        self.store_bytes = min(most, max(self.store_minimum + max(0, limit - minimum) // 2,
+                                         limit - others - _SCRIPT_BYTES))
+        if self.limit is not None:
+            args.memory_limit = self.store_bytes
+
+    def stop_at_limit(self):
+        """From here on the system refuses private memory beyond the limit. The program's files,
+        the stack, the scratch arena and the shared report windows are not private and are taken
+        off first. The host's own limits are only ever lowered, until this call ends."""
+        import resource
+        private = self.limit - self.outside - _STACK_BYTES - self.arena - self.windows
+        for name, most in ((resource.RLIMIT_STACK, _STACK_BYTES), (resource.RLIMIT_DATA, private)):
+            soft, hard = resource.getrlimit(name)
+            if soft != resource.RLIM_INFINITY and soft <= most:
+                continue
+            try:
+                resource.setrlimit(name, (most, hard))
+            except (OSError, ValueError) as error:
+                option = "--container-memory-limit" if self.contained else "--process-memory-limit"
+                raise _request_invalid(f"error: {option}: the system does not let "
+                                       f"this process limit itself: {error}", "arguments") from None
+            self.host_limits.append((name, (soft, hard)))
+
+    def hold_engine(self, lib):
+        """From here on the system refuses private memory beyond what the container leaves to this
+        program, and what the engine has no room for goes to files. Returns the former limit. A smaller
+        one of the user stays, and then it is None. A binary bar file counts as private memory, although
+        the system can take its pages back at any time, so those come on top."""
+        import resource
+        bars, outside = _copied_bars(), _program_bytes()[2] + _STACK_BYTES
+        # In a container that is too small for this the engine gets 12 MiB for its next steps.
+        private = max(self.room - outside, _memory_status()[0] - bars + _WORK_ROOM_BYTES)
+        soft, hard = resource.getrlimit(resource.RLIMIT_DATA)
+        if soft != resource.RLIM_INFINITY and soft <= private + bars:
+            return None
+        try:
+            resource.setrlimit(resource.RLIMIT_DATA, (private + bars, hard))
+        except (OSError, ValueError):  # the system does not let it
+            return None
+        lib.pf_heap_files_own_limit_v1(ctypes.c_uint64(soft))
+        self.held = private + outside
+        self.full = (f"the run needed more memory than its container of {_in_mebibytes(_found_limit())} has, and "
+                     f"no more of it could go to files in {self.folder}; give the run a larger container, or "
+                     "this disk more room")
+        return soft, hard
+
+    def let_go(self, lib):
+        """Behind the engine's run. When nothing could go to files, and not for a full disk, the engine
+        went on under the former limit, and the container's words are not for it."""
+        lifted = ctypes.c_int()
+        lib.pf_heap_files_v1(None, None, None, ctypes.byref(lifted))
+        if lifted.value:
+            self.full = None
+
+    def named_parts(self, stores):
+        return ", ".join(f"{name} {size}" for name, size in
+                         {**self.parts(), "stores": stores}.items() if size)
+
+    def named_floor(self):
+        """The parts of the smallest size, as both refusals name them."""
+        if self.floor() == self.minimum():
+            return self.named_parts(self.store_minimum)
+        return ", ".join(f"{name} {size}" for name, size in self.floor_parts().items() if size)
+
+    def not_in_full(self):
+        """The places where this run can go above the engine's count."""
+        return ", ".join(_OPEN_PLACES.get(bit, f"bit {bit}")
+                         for bit in range(self.places.bit_length()) if self.places >> bit & 1)
+
+    def advice(self):
+        places = self.not_in_full()
+        return (("give the run a larger container" if self.contained and not self.capped
+                 else "raise --process-memory-limit")
+                + (f"; not counted in full: {places}" if places else ""))
+
+    def enough(self):
+        """What has room in a container of the size to order."""
+        size = max(self.wanted_container, self.smallest_container)
+        held = "all that is counted of this run" if self.places else "this run whatever its orders do"
+        trades = "" if self.disks else f", with up to {self.closed_trades} closed trades"
+        return f" of {_in_mebibytes(size)} has room for {held}{trades}"
+
+    def larger(self):
+        """The same for a run that has ended in a smaller one. A closed run also needs an area of the
+        right size, and only the plan names that."""
+        if self.contained and self.closed:
+            return "; run the same command with --memory-plan: it names the size that holds this run"
+        small = self.contained and not self.capped and self.container < self.wanted_container
+        return f"; one{self.enough()}" if small else ""
+
+    def out_of_memory(self, told=""):
+        """The sentence of a limited run whose memory ran out. told: the engine's own words. Its
+        sentence about names that found no room comes first."""
+        names = _NAMES_SENTENCE.search(told)
+        its = (f"share of {_in_mebibytes(self.limit)} in a container of {_in_mebibytes(self.container)}"
+               if self.contained and not self.capped else f"limit of {self.limit} bytes")
+        return (f"{names[0] + '; ' if names else ''}the run needed more memory than its {its}, "
+                f"shared out as {self.named_parts(self.store_bytes)}; {self.advice()}{self.larger()}")
+
+    def share_advice(self, told):
+        """The sentence about the limit for work files, for a run that has it from its container."""
+        option = "; raise --work-file-limit"  # nobody has set this one here
+        if not self.contained or self.disks or option not in told:
+            return told
+        container, share = _in_mebibytes(self.container), _in_mebibytes(self.file_share)
+        return told.replace(option, (
+            f"; in a container of {container} a closed run has only {share} for files outside its area: "
+            "send its report into a pipe" if self.closed else
+            f"; their share of a container of {container} is {share}: give the run a larger container"
+            f"{self.larger()}"))
+
+    def trades_advice(self, told, code, args):
+        """The sentence of a run that needed more than the plan has for its files."""
+        full = ((args or {}).get("reason") == "arena_exhausted" if self.closed
+                else self.contained and code == "run_resource_quota_exceeded")
+        return told if self.number is None or not full or "--closed-trades" in told else told + self.trades_room()
+
+    def trades_room(self):
+        """What a run adds that has made more closed trades than have room in its files."""
+        if self.trades_made <= self.closed_trades:
+            return ""
+        return (f"; there is room for {self.closed_trades} closed trades, and the run had made "
+                f"{self.trades_made}: say with --closed-trades how many it can make")
+
+    def line(self):
+        """The plan. Its formula gives the numbers for any counts of bars, closed trades, symbols
+        and feeds: the fixed bytes, the counted ones and a fiftieth of these, and for a container
+        whose files lie in memory the bytes of the files, with the live ones once in work files and
+        once in the report. In the closed profile the scratch area is one more count, and one
+        number is for both kinds of container: only the bars are files there, and the copy of a
+        report channel, which can stay in memory. Nobody knows before a run how many trades it will
+        close, so the files and that container have two more numbers: without one, and for each."""
+        around, places = self.beside_program(), self.not_in_full()
+        document = {"program_name": "run_json.py", **self.parts(), "stores": self.store_bytes,
+                    "minimum_bytes": self.floor(), "total_bytes": self.number,
+                    "files_bytes": self.files(),
+                    "files_bytes_without_trades": self.files() - self.trade_files() * self.closed_trades,
+                    "files_bytes_per_trade": self.trade_files(),
+                    "closed_trades": self.closed_trades,
+                    "trade_rows_returned": self.rows_returned,
+                    "container_bytes": self.usual_container,
+                    "container_bytes_without_trades": self.bare_container,
+                    "container_bytes_per_trade": self.trade_container,
+                    "container_refused_below_bytes": self.refused_below,
+                    "container_disk_bytes": self.usual_container
+                    if self.closed or _keeps_files_in_memory()
+                    else _whole_mebibytes(self.number + around)}
+        if self.closed:
+            document["scratch_area_bytes"] = self.named_area or self.scratch_area()
+        # What a container of this size leaves to its files and to the program. Files on a disk have no
+        # share, and null says so.
+        if self.contained:
+            document["container_memory_limit"] = self.container
+            if not self.closed:
+                document["work_file_limit"] = self.file_share
+            if self.channel:
+                document["report_channel_limit"] = self.channel_share
+        if self.contained or self.limit is not None:
+            document["process_memory_limit"] = self.limit
+        document["open"] = {"engine": places} if places else {}
+        fixed = self.number - self.counted() - self.counted() // 50
+        document["formula"] = {
+            "version": 1, "fixed_bytes": fixed, "container_fixed_bytes": fixed + around,
+            "bar_file_bytes": _BAR_BYTES, "work_file_fixed_bytes": _SMALL_FILES_BYTES,
+            **({"scratch_area_least_bytes": _LEAST_AREA_BYTES} if self.closed else {}),
+            "chart_bar_work_bytes": self.work_bar(),
+            "chart_bar_report_bytes": self.report_bar(),
+            "closed_trade_work_bytes": self.trade_work,
+            "closed_trade_report_bytes": self.trade_report(),
+            "feed_bar_room_bytes": _FEED_BAR_ROOM_BYTES, "aux_bar_room_bytes": _AUX_BAR_ROOM_BYTES,
+            "live_work_bytes": self.live_work, "live_report_bytes": self.live_report,
+            **{name: each for name, (each, _) in self.counts().items()}, "spare_divisor": 50}
+        return json.dumps(document, separators=(",", ":")) + "\n"
+
+
+def _whole_mebibytes(size):
+    return -(-size // _MEBIBYTE) * _MEBIBYTE
+
+
+def _part(rest, needs, others):
+    """What one of two gets of the rest that they share, when it has use for `needs` and the other
+    for `others`. With enough for both, each has that and half of what is left over. Without, each
+    has half of the rest, and what one of them has no use for goes to the other."""
+    both = needs + others
+    return needs + (rest - both) // 2 if rest >= both else min(needs, rest - min(others, rest // 2))
+
+
+def _in_mebibytes(size):
+    """For a sentence: a container is ordered in MiB."""
+    return f"{size // _MEBIBYTE} MiB ({size} bytes)"
+
+
+def _container_limit(root):
+    """The memory that the system gives this container, from the files under `root`, or None when
+    it has set no limit."""
+    for name in ("memory.max", "memory/memory.limit_in_bytes"):
+        try:
+            with open(os.path.join(root, name), encoding="ascii", errors="replace") as file:
+                text = file.readline().rstrip("\n")
+        except OSError:
+            continue
+        # The older file writes that there is no limit as the most whole pages that its number can hold.
+        most = ((1 << 63) - 1) // mmap.PAGESIZE * mmap.PAGESIZE
+        return int(text) if text.isdecimal() and int(text) < most else None
+    return None
+
+
+def _found_limit():
+    """The same for this program. A size that the machine doesn't have is no limit."""
+    size = _container_limit(_CONTAINER_GROUP)
+    return size if size is not None and size < os.sysconf("SC_PHYS_PAGES") * mmap.PAGESIZE else None
+
+
+class _WaitingPages:
+    """What goes into a file waits in memory until the disk has it, and in a container with a limit that
+    counts like the program. Where it came faster than the disk takes it, the system would end the
+    program. So the file goes to the disk each time that an eighth of the room beside the programs was
+    written. The memory of the container is looked at only behind that, because the system holds a writer
+    by what it sees then. include/pineforge/detail/waiting_pages.hpp does the same for the library. The
+    files of _BoundedJSONFile need none of it, because they pass by these pages."""
+
+    def __init__(self):
+        self.limit, self.since, self.room = _found_limit(), 0, 0
+        if self.limit is not None:
+            self.look()
+
+    def look(self):
+        """The room beside the programs. Where nobody tells, they count with half of the container."""
+        held = self.limit // 2
+        for name, programs in (("memory.stat", ("anon", "shmem", "kernel")),
+                               ("memory/memory.stat", ("rss", "shmem"))):
+            with suppress(OSError, ValueError), open(os.path.join(_CONTAINER_GROUP, name), encoding="ascii") as file:
+                sizes = {word: int(size) for word, size in map(str.split, file)}
+                held = sum(sizes.get(word, 0) for word in programs)
+                break
+        self.room = max(0, self.limit - held)
+
+    def wrote(self, file, count, flush=None):
+        """So many bytes more went into this open file, or into the buffer in front of it that `flush` empties.
+        A page that is lost ends the run like a failed write."""
+        self.since += count
+        if self.since < max(self.room // 8, _MEBIBYTE):
+            return
+        self.since = 0
+        if self.room < 2 << 30:  # with more of it the system itself is in time
+            if flush is not None:
+                flush()
+            try:
+                os.fdatasync(file)
+            except OSError as error:
+                if error.errno in (errno.EIO, errno.ENOSPC, errno.EDQUOT):
+                    raise
+        self.look()
+
+
+def _waiting_pages():
+    """The one of this call. None without a limit for the container: then nobody has to wait."""
+    memory = _PROCESS_MEMORY
+    if memory is not None and memory.pages is None:
+        memory.pages = _WaitingPages()
+    return None if memory is None or memory.pages.limit is None else memory.pages
+
+
+def _write_in_time(file, data):
+    """os.write(), whose pages don't wait without an end where they go into a file."""
+    written, pages = os.write(file, data), _waiting_pages()
+    if pages is not None and stat.S_ISREG(os.fstat(file).st_mode):
+        pages.wrote(file, written)
+    return written
+
+
+def _send_report(destination, chunk):
+    """The same for a piece of the report on its way out."""
+    output, pages = _report_output(destination), _waiting_pages()
+    written = output.write(chunk)
+    file = _report_file() if destination is None and pages is not None else None
+    if file is not None:
+        pages.wrote(file, len(chunk), output.flush)
+    return written
+
+
+def _pages_in_memory(file, grow=lambda: None):
+    """Whether the pages of this open file are memory, or can go back to a disk. Below an overlay the
+    folder of a file does not say so, but its mapped pages do: Linux counts them as RssShmem then, and
+    as RssFile on a disk. It can show them late, so up to 8 MiB are mapped until it does. `grow` gives
+    the file one MiB more. An error, or a file with less than 1 MiB, leaves the question open: None."""
+    names, views = (b"RssShmem:", b"RssFile:"), []
+
+    def pages():
+        with open("/proc/self/status", "rb") as source:
+            sizes = {line.split()[0]: int(line.split()[1]) * 1024 for line in source
+                     if line.startswith(names)}
+        return [sizes[name] for name in names]
+
+    with suppress(Exception):
+        before = pages()
+        for size in range(_MEBIBYTE, 8 * _MEBIBYTE + 1, _MEBIBYTE):
+            grow()  # first, so that a full disk is an error and no signal
+            views.append(mmap.mmap(file.fileno(), _MEBIBYTE, prot=mmap.PROT_READ,
+                                   offset=size - _MEBIBYTE))
+            views[-1][::mmap.PAGESIZE]  # one byte of every page
+            grown = [now - then for now, then in zip(pages(), before)]
+            # Less than half can be the program's own files, which are mapped too.
+            if 2 * max(grown) >= size:
+                return grown[0] > grown[1]
+    return None
+
+
+def _files_in_memory(directory):
+    """Whether files in this folder are memory, or None when nothing tells. Without a folder it is the
+    one that a run takes by itself."""
+    with suppress(Exception), tempfile.TemporaryFile(
+            dir=_disk_report_directory(directory), buffering=0) as file:
+        return _pages_in_memory(file, lambda: file.write(bytes(_MEBIBYTE)))
+    return None
+
+
+def _lies_on_disk(path, info, disks):
+    """Whether a bar file lies on one of these disks, or on another one as its pages say. A file of
+    less than 1 MiB can't tell, and that counts as no."""
+    if info.st_dev in disks:
+        return True
+    with suppress(OSError), open(path, "rb", buffering=0) as file:
+        return _pages_in_memory(file) is False
+    return False
+
+
+def _report_file():
+    """The open file that the report goes into, or None when it goes into something else."""
+    with suppress(AttributeError, OSError, TypeError, ValueError):  # no file of the system
+        number = sys.stdout.fileno() if _REPORT_OUTPUT is None else _REPORT_OUTPUT.fd
+        if stat.S_ISREG(os.fstat(number).st_mode):
+            return number
+    return None
+
+
+def _disks_of(args, memory):
+    """The disks that hold every file of a run with a memory limit. No file there takes memory of its
+    container. None of them when one file is memory, or when nothing tells and the user has not said
+    that it is a disk either: then all files count in the container."""
+    if memory.closed or _keeps_files_in_memory() or "PF_SCRATCH_ARENA_FD" in os.environ:
+        return set()
+    said, disks = os.environ.get(_WORK_PLACE_VARIABLE) == "disk", set()
+
+    def on_disk(folder):
+        in_memory = _files_in_memory(folder)
+        if in_memory is None and not said and memory.contained and not memory.planning:
+            print(f"run_json: nothing tells whether files in {folder} lie on a disk, so the files of this "
+                  "run count in the container; if it is a disk, say so with --work-files disk, or "
+                  f"{_WORK_PLACE_VARIABLE}=disk", file=sys.stderr)
+        with suppress(OSError), tempfile.TemporaryFile(dir=folder) as file:
+            disks.add(os.fstat(file.fileno()).st_dev)
+        return said if in_memory is None else not in_memory
+
+    folders = {os.path.dirname(os.path.abspath(path)) for path in (
+        args.report_sink, getattr(args, "report_replay_sink", None)) if path is not None}
+    folders.update(filter(None, [os.environ.get("PINEFORGE_COMMAND_SCRATCH_DIR")]))
+    try:
+        folders.add(_disk_report_directory(args.spill_dir))
+        if args.report_sink_fd is not None:  # the engine takes a folder by itself
+            folders.add(_disk_report_directory())
+        if memory.channel:  # the program that watches it keeps its copy there
+            folders.add(tempfile.gettempdir())
+    except (OSError, RunFailure):  # there is none, and the run says so itself
+        return set()
+    if not all(on_disk(folder) for folder in sorted(folders)):
+        return set()
+    # The report can go into a file too. What a plan prints is no report.
+    report = None if memory.planning else _report_file()
+    if report is not None and os.fstat(report).st_dev not in disks:
+        folder = os.path.dirname(os.path.realpath(f"/proc/self/fd/{report}"))
+        if not on_disk(folder) or not (said or os.fstat(report).st_dev in disks):
+            return set()
+    return disks
+
+
+class _CountedText:
+    """Take the text of a document and keep only its size. No _DroppedText, for which lists that
+    were read before are not written at all."""
+    size = 0
+
+    def write(self, text):
+        self.size += len(text)
+        return len(text)
+
+
+def _report_size(report):
+    """The bytes of a finished report, whose text is ASCII."""
+    if isinstance(report, _DirectReport):
+        text = _CountedText()
+        _stream_json(report.document, text)
+        return text.size + 1  # with the end of its line
+    if isinstance(report, io.TextIOWrapper):
+        return report.buffer.getbuffer().nbytes
+    return report.size
+
+
+def _fits_container(report):
+    """A finished report on its way out. In a container whose files are memory it first has to fit into
+    the share for files. A run that only compares its files with their plan says here what it has found."""
+    if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.contained and not _PROCESS_MEMORY.disks:
+        _PROCESS_MEMORY.admit_report(report)
+    if _PROCESS_MEMORY is not None:
+        _PROCESS_MEMORY.compare_with_plan()
+    return report
+
+
+def _memory_status():
+    """(private writable, most used so far) bytes of this process, from the system."""
+    with open("/proc/self/status", "rb") as source:
+        sizes = {line.split()[0]: int(line.split()[1]) * 1024 for line in source
+                 if line.startswith((b"VmData:", b"VmHWM:"))}
+    return sizes[b"VmData:"], sizes[b"VmHWM:"]
+
+
+def _program_bytes():
+    """What this process holds, from the system: private memory beside its own files, these
+    files, the part of them that is not private, and the most it has used so far. Its files
+    are the program and its libraries, the mapped files with code in them: they have one size
+    for the same binaries, whatever else a host maps (locales, windows of a scratch arena)."""
+    try:
+        private, highest = _memory_status()
+        files = _mapped_files()
+    except (OSError, KeyError):
+        raise _request_invalid("error: the program's memory can be counted only where "
+                               "/proc/self shows it", "arguments") from None
+    read_only = sum(size for size, _, code in files if code)
+    written = sum(size for _, size, code in files if code)
+    return private - written, read_only + written, read_only, highest
+
+
+def _mapped_files():
+    """Of each mapped file: the bytes that are not private memory, those that are, and whether it has code."""
+    files = {}
+    with open("/proc/self/maps", "rb") as source:
+        for line in source:
+            span, access, _, device, inode = line.split(None, 5)[:5]
+            if inode == b"0" or not access.startswith(b"r"):
+                continue
+            first, last = (int(end, 16) for end in span.split(b"-"))
+            others, private, code = files.get((device, inode), (0, 0, False))
+            if access[1:2] == b"w" and access[3:4] == b"p":
+                private += last - first
+            else:
+                others += last - first
+            files[device, inode] = others, private, code or access[2:3] == b"x"
+    return files.values()
+
+
+def _copied_bars():
+    """The bytes of the binary bar files that load_bars_bin() has mapped."""
+    return sum(size for _, size, code in _mapped_files() if not code)
+
+
+class _CountedLines(_CsvFile):
+    """A CSV whose lines are counted ahead of its loader. The fixed room for reading a file
+    holds two pieces of text, so a line has to end within one."""
+
+    def read(self, size=-1):
+        piece = super().read(size)
+        if len(piece) == _CSV_PIECE and b"\n" not in piece and b"\r" not in piece:
+            raise _request_invalid(f"error: {self.file.name}: a line is longer than the "
+                                   f"{_CSV_PIECE} bytes that a memory plan counts for it",
+                                   "arguments")
+        return piece
+
+
+def _count_in_index(file):
+    """Whether an index names a number of bars in place of a file, which only a plan takes."""
+    return (_PROCESS_MEMORY is not None and _PROCESS_MEMORY.planning
+            and type(file) is int and 0 <= file < 1 << 63)
+
+
+def _limit_stores(lib, state, limit):
+    """Set the total for the engine's stores, and return the one that they got. One that is too small
+    never stops a run: they get the smallest total, which the engine names in its refusal, and the
+    program says so once."""
+    try:
+        _send_cache_policy(lib, state, 32, limit, "memory limit")
+        return limit
+    except RunFailure as refused:
+        least = str(refused.code_args.get("minimum_bytes", ""))
+        if refused.code_args.get("reason") != "value_below_minimum" or not least.isdecimal():
+            raise
+    _send_cache_policy(lib, state, 32, int(least), "memory limit")
+    _write_diagnostic(f"run_json: the memory limit of {limit} bytes for the engine's stores is below "
+                      f"the smallest one; they get {least} bytes\n")
+    return int(least)
+
+
+def _engine_memory_plan(lib, state, question):
+    ask = getattr(lib, "strategy_memory_plan_v1", None)
+    if ask is None:
+        raise StrategyLibraryError("a memory plan requires strategy_memory_plan_v1; "
+                                   "rebuild the strategy library", {"reason": "setter_missing"})
+    ask.argtypes = [ctypes.c_void_p, ctypes.POINTER(MemoryPlanInputC), ctypes.POINTER(MemoryPlanC)]
+    ask.restype = ctypes.c_int
+    plan = MemoryPlanC(struct_size=ctypes.sizeof(MemoryPlanC), version=1)
+    if ask(state, ctypes.byref(question), ctypes.byref(plan)) != 0:
+        text = (_c_text(lib.strategy_get_last_error(state))
+                if hasattr(lib, "strategy_get_last_error") else "")
+        error = _engine_invariant("the engine gave no memory plan" + (f": {text}" if text else ""))
+        engine = engine_failure_code(lib, state)
+        if engine and engine[0]:
+            error.code, error.code_args = engine
+        raise error
+    return plan
+
+
+def _load_late_parts(args, limited):
+    """Load what a run loads on its way, so that the program's files are complete when they
+    are measured, and fix the allocator of a limited run."""
+    mallopt = getattr(ctypes.CDLL(None), "mallopt", None)
+    if limited and mallopt is not None:
+        # glibc's M_ARENA_MAX, M_MMAP_THRESHOLD and M_TRIM_THRESHOLD: one arena, and a
+        # freed block of 128 KiB or more goes back to the system at once.
+        for option, value in ((-8, 1), (-3, 128 * 1024), (-1, 128 * 1024)):
+            mallopt(option, value)
+    import codecs
+    import fcntl  # noqa: F401
+    import pf_bars  # noqa: F401
+    import pf_sink  # noqa: F401
+    codecs.lookup("utf-8-sig")
+    hashlib.sha256()  # its library sets itself up at the first use
+    _codegen_version()
+    if getattr(args, "report_replay", False) or getattr(args, "report_replay_sink", None):
+        import sqlite3  # noqa: F401  (the replay reader's tables on disk)
+    selected = _selected_requested(args)
+    if selected or args.run_phase_fd is not None:
+        import run_execution_observer  # noqa: F401
+        import run_phase_transport  # noqa: F401
+    if selected:
+        import selected_window_plan
+        selected_window_plan.SelectedPrimaryPlanner(trusted_planner_path())
+
+
+def _memory_probe(lib, args, inputs, overrides, volume_weighted, groups=()):
+    """A strategy configured like the run's own, without bars. The index comes in only to be
+    checked: the plan counts its symbols and feeds, not the length of its texts."""
+    checked = uses_checked_settings(lib)
+    if args.outputs:
+        require_outputs(lib)
+    state = _create_strategy_with_ta_lookback(lib, checked, args)
+    try:
+        _apply_memory_limit(lib, state, args)
+        apply_settings(lib, state, inputs, overrides, checked)
+        if args.syminfo:
+            apply_syminfo(lib, state, args.syminfo)
+        if groups:
+            install_symbol_feeds(lib, state, groups)
+        if args.chart_tz and hasattr(lib, "strategy_set_chart_timezone"):
+            lib.strategy_set_chart_timezone(state, args.chart_tz.encode())
+        if volume_weighted and hasattr(lib, "strategy_set_magnifier_volume_weighted"):
+            lib.strategy_set_magnifier_volume_weighted(state, 1)
+        if args.outputs:
+            enable_outputs(lib, state)
+        if args.profile == "jailed":
+            # Every bar of the chart pays for its own roots. One page of them here covers the last
+            # page, which they don't fill.
+            apply_scratch_tables(lib, state, default_scratch_manifest(4096 // _TABLE_BAR_BYTES),
+                                 args.live_order_ids_limit)
+            if not _PROCESS_MEMORY.planning:  # a plan names the size of an area that is yet to be made
+                _require_jailed_arena(lib, state)
+    except BaseException:
+        lib.strategy_free(state)
+        raise
+    return state
+
+
+def _given_container(args, planning):
+    """The memory of the container that --container-memory-limit names. A plan goes on where the
+    system has set no limit. A run is refused there, and where not all of its files would count."""
+    option = "--container-memory-limit"
+    for beside, reason in (
+            (args.process_memory_limit is not None or args.work_file_limit is not None,
+             "--process-memory-limit or --work-file-limit: it sets both"),
+            (not planning and args.profile != "jailed" and "PF_SCRATCH_ARENA_FD" in os.environ,
+             "a scratch area without --profile jailed: the engine does not count its files beside it"),
+            (not planning and os.environ.get("PF_RUN_QUOTA_MODE") == "managed",
+             "a quota of the host: the engine does not count its files beside it")):
+        if beside:
+            raise _request_invalid(f"error: {option} cannot be combined with {reason}",
+                                   "arguments", exit_status=2)
+    given = args.container_memory_limit
+    if given == "auto":
+        given = _container_limit(_CONTAINER_GROUP)
+        if given is None and not planning:
+            raise _request_invalid(
+                f"error: {option} auto: the system has set no memory limit for this container; write "
+                "its memory in bytes in place of auto", "arguments", exit_status=2)
+    return given
+
+
+def _takes_no_container(args):
+    """Whether this is no run that could take the limit of a container."""
+    return (args.validate_window_only or args.profile == "jailed" or "PF_SCRATCH_ARENA_FD" in os.environ
+            or os.environ.get("PF_RUN_QUOTA_MODE") == "managed")
+
+
+def _look_at_files(args, limit):
+    """Where the files of a run are memory, a limit for the program alone doesn't hold them. The run goes
+    on, and one line says so. A container that the system has limited would end it without a word. So
+    there the container holds both, as if the caller had named it: this returns its memory, and the
+    caller's number stays the most that the program gets. A run without a limit only gets a line about
+    its container."""
+    if _takes_no_container(args):
+        return None
+    size = _container_limit(_CONTAINER_GROUP) if limit is None else _found_limit()
+    asked = _keeps_files_in_memory()
+    if limit is None and size is None or not (asked or _files_in_memory(args.spill_dir)):
+        return None
+    if limit is not None:
+        place = "with --work-files memory" if asked else f"in {_disk_report_directory(args.spill_dir)}"
+        holds = ("they come on top of it; --container-memory-limit in its place holds both"
+                 if size is None else f"its container of {_in_mebibytes(size)} holds both")
+        print(f"run_json: --process-memory-limit holds the program alone, and {place} the files of this "
+              f"run are memory too, so {holds}", file=sys.stderr)
+        return size
+    print(f"run_json: the container has {_in_mebibytes(size)}, and the files of this run count in it, "
+          "because they are memory too; --container-memory-limit auto, or "
+          "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto, keeps the run and its files inside",
+          file=sys.stderr)
+    return None
+
+
+def _plan_memory(args, *run):
+    """What a run has to know of its memory before a bar is read. `run`: its inputs, its overrides, its
+    magnifier and the samples of that."""
+    _limit_memory(args, *run)
+    if not _stays_inside(args):
+        _fit_stores(args, *run)
+
+
+def _stays_inside(args):
+    """Whether the engine of this run is held inside a container that the system has limited. It is where
+    its memory can go to files on a disk, and then its stores keep their usual sizes. Nobody has asked for
+    this, so nothing ends or refuses a run for it: elsewhere the run goes on as it is, and what is wrong
+    with it shows in its usual place. A size that the machine doesn't have is no limit."""
+    memory, size = _PROCESS_MEMORY, _found_limit()
+    if (memory is None or size is None or getattr(args, "memory_plan", False) or getattr(args, "bench", False)
+            or _takes_no_container(args) or not _has_process()):
+        return False
+    with suppress(Exception), _ProcessMemory() as files:
+        files.channel, files.sizes_only = isinstance(_REPORT_OUTPUT, _CandidateOutput), True
+        # For a limit of the user somebody has asked for the disks already.
+        files.disks = _disks_of(args, files) if memory.limit is None else memory.disks
+        folder = _disk_report_directory(args.spill_dir)
+        if files.disks and load_strategy(args.so).pf_heap_files_v1(os.fsencode(folder), None, None, None) == 1:
+            files.count_files(args)
+            files.count_command_files(args)
+            memory.room, memory.folder = size - files.beside_program() - files.memory_files, folder
+    return memory.room is not None
+
+
+def _has_process():
+    """Whether this process runs this program alone. Another one that calls main() can start children with
+    fork() later, and those would share with it what lies in files by then."""
+    return getattr(sys.modules.get("__main__"), "_host_main", None) is _host_main
+
+
+def _in_container(lib):
+    """run_backtest_full, for a run that stays inside its container. All of its memory can go to files,
+    but only the engine sends it there when there is no more, so the limit holds while the engine runs."""
+    memory = _PROCESS_MEMORY
+    if memory is None or memory.room is None:
+        return lib.run_backtest_full
+
+    def run(*given):
+        import resource
+        former = memory.hold_engine(lib)
+        try:
+            lib.run_backtest_full(*given)
+        finally:
+            given = None  # behind an error nothing here keeps a mapped bar file open
+            if former is not None:
+                resource.setrlimit(resource.RLIMIT_DATA, former)
+                memory.let_go(lib)
+
+    return run
+
+
+def _fit_stores(args, *run):
+    """In a container that the system has limited, and where nothing holds the engine inside, a run whose
+    caller has set no limit gives the engine's stores the sizes that fit into it. It holds nothing else,
+    so nothing ends or refuses the run for this. Where its memory can't be counted it goes on as it is,
+    and what is wrong with it shows in its usual place."""
+    limits = ("process_memory_limit", "container_memory_limit", "memory_limit")
+    if (any(getattr(args, name, None) is not None for name in limits) or getattr(args, "memory_plan", False)
+            or getattr(args, "bench", False) or _takes_no_container(args)):
+        return
+    size = _found_limit()
+    if size is None:
+        return
+    with suppress(Exception), _ProcessMemory() as memory:
+        if _has_room(args, size):
+            return
+        memory.container, memory.channel = size, isinstance(_REPORT_OUTPUT, _CandidateOutput)
+        memory.disks = _disks_of(args, memory)
+        _count_run(memory, args, *run)
+        memory.share_container()
+        memory.limit, memory.container = max(memory.limit, memory.minimum()), None
+        memory.share_out(args)
+
+
+def _has_room(args, size):
+    """Whether the usual sizes of the engine's stores fit into this container whatever the script does:
+    from 2 GiB and twice the size of the bar files on. Then nobody has to count the memory of the run."""
+    with _ProcessMemory() as memory:
+        memory.sizes_only = True
+        memory.count_files(args)
+    return size >= 2 * (1024 * _MEBIBYTE + memory.bar_files)
+
+
+def _count_run(memory, args, inputs, overrides, bar_magnifier, magnifier_samples, limited=False,
+               work_files=None):
+    """Count every part of a run, and the containers for it."""
+    memory.has_sink = (args.report_sink_fd is not None
+                       or not memory.closed and args.metrics_only is None)
+    _load_late_parts(args, limited)
+    groups = memory.count_files(args)
+    if work_files == "auto":
+        memory.limit_work_files(memory.file_limit())
+    lib = load_strategy(args.so)
+    # The number is asked for the run as it will be: the declaration counts here too.
+    bar_magnifier, weighted = _magnifier_settings(lib, bar_magnifier, args.magnifier_volume_weighted)
+    settings = (lib, args, inputs, overrides, weighted)
+    if memory.planning and groups:  # an index that the engine refuses in a run has no plan either
+        lib.strategy_free(_memory_probe(*settings, groups))
+    state = _memory_probe(*settings)
+    try:
+        memory.ask_engine(lib, state, (bar_magnifier, magnifier_samples))
+        memory.count_report(lib, state, args)
+    finally:
+        lib.strategy_free(state)
+    if work_files == "auto":  # once more: only the library names its recorded series
+        memory.limit_work_files(memory.file_limit())
+    memory.measure_program(limited)
+    if memory.contained and memory.closed:  # its area follows from the container, not from what is there
+        memory.arena = memory.scratch_area()
+    memory.number = memory.total()
+    memory.count_containers()
+
+
+def _limit_memory(args, *run):
+    """Count every part before a bar is read. A plan is complete here. A limit below the
+    floor is refused, a sufficient one is in force from here on. Returns at once when no
+    option asks for the number."""
+    planning = getattr(args, "memory_plan", False)
+    limit = getattr(args, "process_memory_limit", None)
+    contained = getattr(args, "container_memory_limit", None) is not None
+    work_files = getattr(args, "work_file_limit", None)
+    memory = _PROCESS_MEMORY
+    recorded = memory is not None and memory.record is not None
+    if work_files is not None and args.profile == "jailed":
+        raise _request_invalid("error: --work-file-limit is not for --profile jailed, whose scratch "
+                               "area has a size of its own", "arguments", exit_status=2)
+    if work_files not in (None, "auto"):
+        memory.limit_work_files(work_files)
+    found = None
+    if not (planning or contained or work_files not in (None, "auto")):
+        found = _look_at_files(args, limit)
+    if found is not None:  # the files have a limit then, so nobody compares them with their plan
+        contained, work_files = True, None
+    counted = limit is not None or contained or work_files == "auto" or recorded
+    if not planning and (not counted or args.validate_window_only):
+        return  # a validation runs no strategy
+    for name in ("validate_window_only", "run_phase_fd"):
+        if planning and getattr(args, name) not in (None, False):
+            raise _request_invalid("error: --memory-plan cannot be combined with --"
+                                   + name.replace("_", "-"), "arguments", exit_status=2)
+    limited = (limit is not None or contained) and not planning
+    memory.planning, memory.store_limit = planning, args.memory_limit
+    memory.limit = None if limit == "auto" else limit
+    memory.closed, memory.contained = args.profile == "jailed", contained
+    memory.counts_files = work_files == "auto"  # so it ends no run, and is only compared behind it
+    memory.channel = memory.channel or isinstance(_REPORT_OUTPUT, _CandidateOutput)
+    if contained:  # nobody has set the share of its files, so it stops no memory on its way to the disk
+        os.environ.setdefault(_HEAP_FILE_VARIABLE, "on")
+        memory.container = _given_container(args, planning) if found is None else found
+    if limit is not None or memory.container is not None:
+        memory.disks = _disks_of(args, memory)
+    try:
+        _count_run(memory, args, *run, limited, work_files)
+    except RunFailure as why:  # what the run refuses too is left to its words
+        uncounted = why.code == "run_request_invalid" or why.code_args.get("reason") == "setter_missing"
+        if planning or limited or recorded or not uncounted:
+            raise
+        memory.run_without_plan(why)
+        return
+    if memory.container is not None:
+        memory.share_container()
+    elif limit == "auto":
+        memory.limit = memory.number
+    memory.share_out(args)
+    if planning:
+        raise _MemoryPlanned(memory.line())
+    if contained and not memory.disks:  # on a disk no file has a share
+        memory.limit_work_files(memory.file_share)
+        if memory.channel:
+            memory.tell_channel()
+    if limited:
+        memory.stop_at_limit()
+
+
+def _noted_code(code):
+    """The code of a failure line, which the memory record repeats."""
+    if _PROCESS_MEMORY is not None:
+        _PROCESS_MEMORY.code = code
+    return code
+
+
+def _noted_trades(document):
+    """The report, whose number of closed trades the memory record repeats."""
+    if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.record is not None:
+        _PROCESS_MEMORY.trades = document["summary"]["total_trades"]
+    return document
+
+
+def _noted_failure(lib, state, report, metrics=None):
+    """The failure of a run that has ended, or None. The closed trades that it had made are noted for
+    the sentence about its files: from its metrics, or where it ended early from its report or from
+    the rows that it had published."""
+    failure = metrics.failure if metrics is not None else run_failure(lib, state)
+    memory = _PROCESS_MEMORY
+    if memory is not None and failure is None:
+        memory.full = None  # the engine had room, so no later failure is for want of it in the container
+    if memory is not None and memory.number is not None:
+        rows = ReportSinkReceiptC(struct_size=ctypes.sizeof(ReportSinkReceiptC), version=1)
+        ask = getattr(lib, "strategy_report_sink_receipt_v1", None)
+        if failure is not None and memory.has_sink and ask is not None:
+            ask(state, ctypes.byref(rows))
+        memory.trades_made = (report.metrics.all.num_trades if failure is None
+                              else max(rows.count_t, report.total_trades))
+        if memory.counts_files:
+            memory.sum_files(0)  # those of the engine are gone before the report goes out
+    return failure
+
+
+def _own_file(path):
+    """The path of a report file, which counts with the run's work files."""
+    if _PROCESS_MEMORY is not None:
+        _PROCESS_MEMORY.named_files.append(path)
+    return path
+
+
+def _may_write(count):
+    """How many of these bytes may go into a work file in one piece."""
+    if _PROCESS_MEMORY is None or _PROCESS_MEMORY.file_most is None:
+        return count
+    return _PROCESS_MEMORY.admit(count)
+
+
+def _memory_limited():
+    return _PROCESS_MEMORY is not None and _PROCESS_MEMORY.limit is not None
+
+
+def _memory_ran_out(error):
+    """Whether a refused allocation is behind this error, also under a loader's own words."""
+    seen = []
+    while error is not None and error not in seen:
+        if (isinstance(error, MemoryError) or getattr(error, "code", None) == "out_of_memory"
+                or isinstance(error, OSError) and error.errno == errno.ENOMEM):
+            return True
+        seen.append(error)
+        error = error.__cause__ or error.__context__
+    return False
+
+
+def _unless_memory(error, value):
+    """What stands in for a failed part of the report. A limited run without memory ends
+    instead, so a limit never changes a report."""
+    if _memory_limited() and _memory_ran_out(error):
+        raise error
+    return value
+
+
+def _memory_failure(failure):
+    """An engine failure (text, code, args); a limited run names its limit and the parts, and
+    after a full scratch area the size that this run's plan has for it. Files that are full name
+    the closed trades when there are more than were counted."""
+    if _PROCESS_MEMORY is None:
+        return failure
+    memory, (text, code, args) = _PROCESS_MEMORY, failure
+    if code == "out_of_memory" and memory.full is not None:  # the container was the smaller limit
+        return memory.full, code, {}
+    if not _memory_limited():
+        return memory.trades_advice(text, code, args), code, args
+    if code == "out_of_memory":
+        memory.free_reserve()
+        return memory.out_of_memory(text), code, {}
+    if (args or {}).get("reason") == "arena_exhausted":
+        text += (f": the scratch area has {memory.arena} bytes, the memory plan of this run asks for "
+                 f"{memory.named_area or memory.scratch_area()} (scratch_area_bytes)")
+        if memory.contained:
+            text += (f" in a container of {_in_mebibytes(memory.container)}: "
+                     f"give the run a larger container{memory.larger()}")
+    return memory.trades_advice(memory.share_advice(text), code, args), code, args
+
+
+def _memory_main(argv, binary_inputs):
+    """_main, where a complete memory plan is the answer in place of a report and a limited
+    run without memory ends as out_of_memory. That is raised outside the handler: the frames
+    of the failed run are gone by then, and the rows they held with them."""
+    line, told = None, ""
+    try:
+        return _main(argv, binary_inputs)
+    except _MemoryPlanned as planned:
+        line = str(planned)
+    except Exception as error:
+        memory, limited = _PROCESS_MEMORY, _memory_limited()
+        if limited:
+            memory.free_reserve()
+        if not limited or not _memory_ran_out(error):
+            if isinstance(error, RunFailure):  # its text is all that it has in args
+                error.args = (memory.trades_advice(memory.share_advice(str(error)),
+                                                   error.code, error.code_args),)
+            raise
+        told = str(error)
+    if line is not None:
+        return _write_report(line)
+    raise RunFailure(_PROCESS_MEMORY.out_of_memory(told), "out_of_memory")
+
+
+def _parse_process_memory(parser, argv):
+    """Parse with the program's own memory options."""
+    parser.add_argument(
+        "--memory-plan", action="store_true",
+        help="Print the most memory this run can need, part by part, as one JSON line and run "
+             "nothing. It needs no bar file: see --chart-bars.")
+    parser.add_argument(
+        "--process-memory-limit", type=_process_memory_limit, metavar="BYTES",
+        default=os.environ.get("PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES"),
+        help="Most bytes the whole program may use, or auto for the total_bytes of "
+             "--memory-plan. Its minimum_bytes are possible, but slow. Overrides "
+             "PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES.")
+    parser.add_argument(
+        "--memory-record", metavar="FILE",
+        default=os.environ.get("PINEFORGE_MEMORY_RECORD") or None,
+        help="Write one JSON line about the finished run to FILE: its number, limit and peak in "
+             "bytes, its bars, trades and error code; overrides PINEFORGE_MEMORY_RECORD.")
+    parser.add_argument(
+        "--chart-bars", type=_bar_count, metavar="N", default=None,
+        help="With --memory-plan, in place of the chart file: its number of bars. In the index "
+             "of --symbol-feeds a number can stand in place of a file's name.")
+    parser.add_argument(
+        "--aux-bars", type=_bar_count, metavar="N", default=None,
+        help="With --memory-plan, in place of --aux-security-feed: its number of bars.")
+    parser.add_argument(
+        "--closed-trades", type=_trade_count, metavar="N",
+        default=os.environ.get("PINEFORGE_CLOSED_TRADES"),
+        help="How many closed trades have room in the files that --memory-plan counts, and so in a "
+             "limit that is auto. Without it there is room for one on every bar of the chart. "
+             "Overrides PINEFORGE_CLOSED_TRADES.")
+    parser.add_argument(
+        "--work-file-limit", type=_process_memory_limit, metavar="BYTES",
+        default=os.environ.pop(_WORK_FILE_VARIABLE, None),  # the engine finds a number there, or nothing
+        help="Most bytes that the run's work files may hold. With auto nothing is limited: the run "
+             "says when they take more than --memory-plan counts for them and for the report. Not "
+             "for --profile jailed; overrides PINEFORGE_WORK_FILE_LIMIT_BYTES.")
+    parser.add_argument(
+        "--container-memory-limit", type=_process_memory_limit, metavar="BYTES",
+        default=os.environ.get("PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES"),
+        help="The memory of the container that the run is in, or auto for the limit that the system "
+             "has set. The program has it alone when its files lie on a disk, else both share it. So "
+             "this stands in place of --process-memory-limit and --work-file-limit. Overrides "
+             "PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES.")
+    parser.add_argument(
+        "--work-files", type=_work_place, metavar="PLACE",
+        default=os.environ.get(_WORK_PLACE_VARIABLE) or None,
+        help="Where the files lie that the run makes for itself: disk, as without this option, or "
+             "memory. In memory they are in no folder and nothing of them goes to a disk, so the "
+             "container needs the container_bytes of --memory-plan. Overrides PINEFORGE_WORK_FILES.")
+    if _PROCESS_MEMORY is not None and _PROCESS_MEMORY.channel:
+        argv = _without_options(argv, _PROCESS_MEMORY.channel)
+    args = parser.parse_args(argv)
+    if args.memory_record is not None and _PROCESS_MEMORY is not None:
+        _PROCESS_MEMORY.start_record(args.memory_record)
+    if args.work_files is not None:
+        os.environ[_WORK_PLACE_VARIABLE] = args.work_files  # where the engine finds it
+    for name in ("chart_bars", "aux_bars"):
+        if getattr(args, name) is not None and not args.memory_plan:
+            raise _request_invalid(f"error: --{name.replace('_', '-')} is only for --memory-plan",
+                                   "arguments", exit_status=2)
+    if args.aux_bars is not None:
+        if args.aux_security_feed is not None:
+            raise _request_invalid("error: --aux-bars stands in place of --aux-security-feed, not "
+                                   "beside it", "arguments", exit_status=2)
+        args.aux_security_input_tf = None  # the bars count alike in every timeframe
+    return args
+
+
+def _channel_tokens(tokens, flags, environment):
+    """Where the host frame looks for the options of a report channel. A memory plan opens no
+    channel, it only counts one that is asked for: its line goes to the program's own output."""
+    global _PLANNED_CHANNEL
+    head = tokens[:tokens.index("--")] if "--" in tokens else tokens
+    if "--memory-plan" not in head:
+        return head
+    if environment.intersection(os.environ) or any(one.partition("=")[0] in flags for one in head):
+        _PLANNED_CHANNEL = frozenset(flags)
+    environment.clear()
+    return []
+
+
+def _without_options(argv, names):
+    """The arguments without these options, each of which takes one value."""
+    kept, rest = [], iter(argv)
+    for token in rest:
+        name, equals, _ = token.partition("=")
+        if name not in names:
+            kept.append(token)
+        elif not equals:
+            next(rest, None)
+    return kept
+
+
+def _process_memory_limit(text):
+    return text if text == "auto" else _memory_bytes(text)
+
+
+def _work_place(text):
+    if text not in ("disk", "memory"):
+        raise argparse.ArgumentTypeError("expected disk or memory")
+    return text
+
+
+def _say_work_files(tokens):
+    """The program that watches a report channel has a file of its own. It reads the variable, as the
+    engine does, and the option wins over it."""
+    for token, following in zip(tokens, [*tokens[1:], ""]):
+        name, equals, value = token.partition("=")
+        if name == "--work-files":
+            os.environ[_WORK_PLACE_VARIABLE] = value if equals else following
+
+
+def _refuse_memory_files(args):
+    """What cannot go together with work files in memory. A closed run has its files in its area,
+    wherever that lies."""
+    if not _keeps_files_in_memory() or args.profile == "jailed":
+        return
+    refused = ("cannot be combined with --spill-dir: files in memory are in no folder"
+               if args.spill_dir is not None else
+               "cannot be combined with a quota of the host: it counts the files on its disk"
+               if os.environ.get("PF_RUN_QUOTA_MODE") == "managed" else None)
+    if refused is None and not (args.memory_plan or args.validate_window_only):
+        try:
+            os.close(_memory_file())
+        except OSError as error:
+            refused = f"is refused by the system: {error.strerror}"
+    if refused is not None:
+        raise _request_invalid("error: --work-files memory " + refused, "arguments", exit_status=2)
+
+
+def _bar_count(text):
+    return _nonnegative_int64(text, "bar count")
+
+
+def _trade_count(text):
+    return _nonnegative_int64(text, "number of closed trades")
+
+
+def _magnifier_settings(lib, given: int | None, weighted: bool) -> tuple[int, bool]:
+    """This run's magnifier switch and volume weighting.
+
+    The caller's 0 or 1 decides. Without one, the script's declaration does."""
+    if given is None:
+        declares = getattr(lib, "strategy_declares_bar_magnifier", None)
+        given = int(declares is not None and declares() == 1)
+    return given, bool(weighted) and given == 1
+
+
+def _days_beside_hours(bars, n, hours, zone) -> int:
+    """How many of these days aren't stamped when the hours of their symbol open, by its clock.
+    The hours end the others in the engine (closes_by_hours)."""
+    from zoneinfo import ZoneInfo  # here, because pages name lines of this file by their numbers
+    try:
+        clock = ZoneInfo(zone or "")
+    except (KeyError, ValueError, OSError):  # an unknown zone is a KeyError
+        return n
+    opens = {window[:4] for window in hours.split(",")}
+    return sum(datetime.fromtimestamp(bars[at].timestamp // 1000, clock).strftime("%H%M") not in opens
+               for at in range(n))
+
+
+def _tell_long_bars(symbols):
+    """Name on standard error each file of another symbol's days, weeks or months that gives no
+    closes of its own (_bar_close_ms), although this market closes earlier. Returns the symbols."""
+    for one in symbols or ():
+        facts = dict(one["facts"])
+        # The regular hours end a day that has early and late trading as well.
+        regular = facts.get("session_kind") == "extended" and facts.get("regular_hours")
+        hours = str(regular or facts.get("session") or "")
+        all_day = hours.startswith(("24x7", "0000-2400")) or (hours and hours[:4] == hours[5:9])
+        # The run knows the hours of the chart's own bars.
+        for feed in () if all_day or one["symbol"] is None else one["feeds"]:
+            tf, bars, closes, n = feed["timeframe"], feed["bars"], feed["close_ms"], feed["n"]
+            if not n or tf[-1] not in "DWM" or (not hours and tf[-1] != "D"):
+                continue
+            if any(closes[at] != _bar_close_ms(bars[at].timestamp, tf) for at in range(n)):
+                continue
+            if hours:
+                late = _days_beside_hours(bars, n, hours, facts.get("timezone")) if tf == "1D" else n
+            else:  # the days tell whether this market closes at all: it has none on weekends
+                late = sum(bars[at].timestamp - closes[at - 1] >= 86_400_000 for at in range(1, n))
+            if late * 10 < n:
+                continue
+            held = int(tf[:-1])
+            name = {"D": "day", "W": "week", "M": "month"}[tf[-1]] if held == 1 else "bar"
+            length = {"D": f"{held * 24} hours", "W": f"{held * 7} days",
+                      "M": "a whole month" if held == 1 else f"{held} whole months"}[tf[-1]]
+            print(f"run_json: {one['symbol']} {tf}: the file gives no earlier close, so each {name} counts "
+                  f"as {length} long and can show a {name} late. Put the time at which each bar closes "
+                  "into a column time_close, in Unix milliseconds.", file=sys.stderr)
+    return symbols
 
 
 if __name__ == "__main__":

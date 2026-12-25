@@ -12,7 +12,7 @@
 # Mount points:
 #   /in/strategy.pine  user's PineScript v6 source   (preferred)
 #   /in/strategy.cpp   pre-transpiled TU             (back-compat; used if no .pine)
-#   /in/ohlcv.csv      required (unless transpile-only): timestamp,open,high,low,close,volume
+#   /in/ohlcv.csv      required (unless transpile-only or memory plan): timestamp,open,high,low,close,volume, or TradingView's chart export (time); without volume, it is na
 #   (provide exactly one of strategy.pine / strategy.cpp)
 #
 # Transpile-only mode:
@@ -52,7 +52,7 @@
 #                                Empty / unset = auto-detect from bar timestamps.
 #   PINEFORGE_SCRIPT_TF          Strategy timeframe; empty = same as input_tf.
 #                                Must be coarser than or equal to input_tf.
-#   PINEFORGE_BAR_MAGNIFIER      'true' / 'false' (default false).
+#   PINEFORGE_BAR_MAGNIFIER      'true' / 'false'; empty / unset = as the script declares.
 #   PINEFORGE_MAGNIFIER_SAMPLES  Sub-bar sample count when magnifier=true (>=2, default 4).
 #   PINEFORGE_MAGNIFIER_DIST     Sample distribution: uniform / cosine / triangle /
 #                                endpoints (default) / front_loaded / back_loaded.
@@ -60,8 +60,12 @@
 # Optional env var (instrument metadata):
 #   PINEFORGE_SYMINFO    Path to a syminfo JSON file, a flat object or {"syminfo": {...}}.
 #                        Keys applied: mincontract (the lot size: order quantities are
-#                        floored to it), then mintick, pointvalue, timezone, session; other
-#                        keys are ignored. mincontract absent or null: no lot grid. Any other
+#                        floored to it), mintick, variable_tick_size (the price steps of a
+#                        market whose step grows with the price), pointvalue, timezone,
+#                        session, session_holidays (days off) and session_corrections (days
+#                        with other hours; give both lists or neither), and those that
+#                        docker/README.md adds under "Instrument metadata"; other keys are
+#                        ignored. mincontract absent or null: no lot grid. Any other
 #                        mincontract that is not a positive finite number fails the run
 #                        (exit 4, one {"engine":"pineforge","error":...} line on stdout).
 #   PINEFORGE_AUX_SECURITY_FEED      Auxiliary OHLCV CSV for request.security on the
@@ -76,13 +80,13 @@
 #                        value is read. An index or feed the harness cannot install fails
 #                        the run (exit 4, one {"engine":"pineforge","error":...} line).
 #   PINEFORGE_MAX_SYMBOL_FEEDS  Maximum symbols and total feeds (--max-symbol-feeds).
-#   PINEFORGE_MAX_INVENTORY_BYTES  Maximum inventory bytes (--max-inventory-bytes),
-#                        forwarded to both the binder and runner. For both limits:
-#                        unset or 0 = unlimited; positive integer = limit; empty,
-#                        negative or non-integer = usage error in the receiving tool.
-#   PINEFORGE_TV_COMPAT  1/true/yes/on opts into --tv-compat: defaults of 256
-#                        symbols/feeds and 8 MiB inventory, from the runner's
-#                        compatibility set. Explicit limits, including 0, win.
+#   PINEFORGE_MAX_INVENTORY_BYTES  Maximum inventory bytes (--max-inventory-bytes), forwarded to both the binder and runner.
+#   PINEFORGE_LIMIT_TA_LOOKBACK  Maximum bars back of a TA length that the script computes (--limit-ta-lookback); the runner
+#                        reads it from the environment.
+#                        For these three limits: unset or 0 = unlimited; positive integer = limit; other text = usage error in the tool.
+#   PINEFORGE_LIMIT_ARRAY_ELEMENTS / PINEFORGE_LIMIT_MATRIX_ELEMENTS / PINEFORGE_LIMIT_MAP_PAIRS
+#                        Where the script's own lists end. The runner reads them from the environment. Unset: 100000 / 100000 /
+#                        50000, as on TradingView; 0 = no end; positive integer = that number; other text = usage error.
 #
 # Optional env vars (selected-window mode; unset PINEFORGE_REPORT_POLICY = the
 # unchanged path above, which reads no inventory):
@@ -102,8 +106,8 @@
 #   PINEFORGE_REQUEST_FEED_INVENTORY   Path to the source-bound inventory of a pre-transpiled
 #                        /in/strategy.cpp, from the trusted caller; read only on the selected
 #                        path, and not used with a .pine (that run makes its own). Unset: no
-#                        inventory is passed to the runner, never an empty one, and it
-#                        refuses the run. A supplied file that is unreadable, not strict JSON or
+#                        inventory is passed to the runner, never an empty one, and the run
+#                        needs none. A supplied file that is unreadable, not strict JSON or
 #                        not that of the C++ bytes compiled ends the run (exit 3).
 #                        A mounted /in/strategy.cpp is copied once into the per-run
 #                        work dir, and that private copy is what g++ compiles, the binder reads
@@ -114,19 +118,21 @@
 #
 # Exit codes:
 #   0  success (JSON report, C++ in transpile-only mode, or empty build-only stdout)
-#   2  missing input mount or mounted C++ attestation/allowlist refusal
+#   2  missing input mount, mounted C++ attestation/allowlist refusal, or a setting refused at the start
 #   3  compile failure (g++, copying a mounted strategy.cpp, or binding the request-feed inventory)
 #   4  backtest, compile-guard or build-only request/manifest failure
 #   5  transpile failure (unsupported Pine construct or syntax error)
 #
-# Memory and scratch controls (environment): PINEFORGE_COMMAND_SCRATCH_MAX_BYTES
-# caps the bytes the command-store scratch may extend (one thread, in total);
-# TMPDIR picks the disk-backed scratch directory (PINEFORGE_COMMAND_SCRATCH_DIR: command stores only);
-# PF_SCRATCH_ARENA_FD=5 with PF_SCRATCH_ARENA_BYTES supplies an inherited arena,
-# PF_SCRATCH_ARENA_JAILED=1 requires a sealed memfd, and PF_SCRATCH_WINDOW_BYTES
-# (default 32 MiB) caps what is mapped at once; PINEFORGE_RUN_JSON_PROFILE=jailed
-# selects the bounded-memory profile. Defaults, units and limits:
-# docs/pages/memory-management.md in the engine repository.
+# Memory and scratch controls (environment): PINEFORGE_MEMORY_PLAN=1 prints what the run and its container can need and runs nothing (a
+# chart is optional). PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES (the container with its files) or PINEFORGE_PROCESS_MEMORY_LIMIT_BYTES (memory)
+# and PINEFORGE_WORK_FILE_LIMIT_BYTES (its work files), each auto or a number, are for the run, not for the compiler; PINEFORGE_CLOSED_TRADES
+# is the number of closed trades that have room there; PINEFORGE_MEMORY_RECORD names a file for one line about the run.
+# PINEFORGE_WORK_FILES=memory keeps in memory what the run writes for itself, and in /dev/shm what this script and the compiler write
+# (docker run --shm-size=256m), so nothing goes to a disk.
+# PINEFORGE_COMMAND_SCRATCH_MAX_BYTES caps the bytes the command-store scratch may extend (one thread, in total); TMPDIR picks the disk-backed
+# scratch directory (PINEFORGE_COMMAND_SCRATCH_DIR: command stores only); PF_SCRATCH_ARENA_FD=5 with PF_SCRATCH_ARENA_BYTES supplies an inherited
+# arena, PF_SCRATCH_ARENA_JAILED=1 requires a sealed memfd, and PF_SCRATCH_WINDOW_BYTES (default 32 MiB) caps what is mapped at once;
+# PINEFORGE_RUN_JSON_PROFILE=jailed selects the bounded-memory profile. Defaults, units and limits: docs/pages/memory-management.md in the engine repository.
 set -euo pipefail
 
 PREFIX="${PINEFORGE_PREFIX:-/opt/pineforge}"
@@ -138,6 +144,14 @@ if [[ -n "${PINEFORGE_AUX_SECURITY_FEED:-}" && -z "${PINEFORGE_AUX_SECURITY_INPU
    [[ -n "${PINEFORGE_AUX_SECURITY_INPUT_TF:-}" && -z "${PINEFORGE_AUX_SECURITY_FEED:-}" ]]; then
     echo "[pineforge] error: PINEFORGE_AUX_SECURITY_FEED and PINEFORGE_AUX_SECURITY_INPUT_TF must be set together" >&2
     exit 2
+fi
+if [[ -n "${PINEFORGE_TV_COMPAT:-}" ]]; then
+    echo "[pineforge] error: PINEFORGE_TV_COMPAT is gone; set PINEFORGE_MAX_SYMBOL_FEEDS=256, PINEFORGE_MAX_INVENTORY_BYTES=8388608 and PINEFORGE_LIMIT_TA_LOOKBACK=15000 in its place" >&2
+    exit 2
+fi
+# With the run's files in memory every step below keeps its own there too.
+if [[ "${PINEFORGE_WORK_FILES:-}" == "memory" ]]; then
+    export TMPDIR=/dev/shm PYTHONDONTWRITEBYTECODE=1
 fi
 BUILD_ONLY=false
 if [[ "${PINEFORGE_BUILD_ONLY:-}" == "1" || "${PINEFORGE_BUILD_ONLY:-}" == "true" ]]; then
@@ -178,7 +192,7 @@ FORBIDDEN_FLAGS = (
     "--report-channel", "--terminal-status-fd", "--report-max-bytes",
     "--diagnostic-max-bytes", "--channel-wall-ms", "--channel-stall-ms",
     "--post-exit-drain-ms", "--stop-grace-ms", "--planned-sink-bytes",
-    "--attempt-id", "--host-attestation-fd", "--test-only-host-attestation-fd",
+    "--attempt-id", "--host-attestation-fd",
 )
 
 
@@ -318,10 +332,45 @@ fi
 GEN="${WORK}/strategy.cpp"
 SO="${WORK}/strategy.so"
 
+# The Python that both transpile steps start with: advise(error) writes, under the error line,
+# the code, the advice and the explanation that the converter has for its first three findings.
+advice_py() {
+    cat <<'PY'
+import sys
+
+
+def advise(error):
+    # What a converter does not have is left out. Nothing here may turn a refused script
+    # into another failure.
+    try:
+        findings = list(getattr(error, "diagnostics", None) or ())
+        try:
+            from pineforge_codegen import diagnostics_catalog
+            catalog = diagnostics_catalog()["codes"]
+        except Exception:
+            catalog = {}
+        for finding in findings[:3]:
+            code = getattr(finding, "code", None)
+            if code:
+                sys.stderr.write(f"  {code}\n")
+            hint = getattr(finding, "hint", None)
+            if hint:
+                sys.stderr.write(f"    advice: {hint}\n")
+            explanation = (catalog.get(code) or {}).get("explanation")
+            if explanation:
+                sys.stderr.write(f"    explanation: {explanation}\n")
+        left = len(findings) - 3
+        if left > 0:
+            sys.stderr.write(f"  {left} more finding{'s' if left > 1 else ''} not shown\n")
+    except Exception:
+        pass
+PY
+}
+
 # Transpile Pine -> C++. $1 = pine path, $2 = output path ('-' for stdout).
 # Maps any transpile/parse error to exit 5 with a clean message on stderr.
 run_transpile() {
-    python3 - "$1" "$2" <<'PY'
+    { advice_py; cat <<'PY'; } | python3 - "$1" "$2"
 import sys
 from pineforge_codegen import transpile
 from pineforge_codegen.errors import CompileError
@@ -330,7 +379,7 @@ pine, out = sys.argv[1], sys.argv[2]
 try:
     cpp = transpile(open(pine).read(), filename="strategy.pine")
 except CompileError as e:
-    sys.stderr.write(f"[pineforge] transpile error: {e}\n"); sys.exit(5)
+    sys.stderr.write(f"[pineforge] transpile error: {e}\n"); advise(e); sys.exit(5)
 except Exception as e:  # syntax / unexpected — still a transpile failure
     sys.stderr.write(f"[pineforge] transpile error: {e}\n"); sys.exit(5)
 if out == "-":
@@ -347,7 +396,7 @@ PY
 # writes. Any failure, an installed codegen without the inventory API included, is exit 5
 # with a message on stderr: there is no fallback to run_transpile.
 run_transpile_with_inventory() {
-    python3 - "$1" "$2" "$3" <<'PY'
+    { advice_py; cat <<'PY'; } | python3 - "$1" "$2" "$3"
 import json
 import sys
 
@@ -366,7 +415,7 @@ try:
     with open(inventory_out, "w", encoding="utf-8") as handle:
         json.dump(inventory, handle, ensure_ascii=True, allow_nan=False, separators=(",", ":"))
 except CompileError as e:
-    sys.stderr.write(f"[pineforge] transpile error: {e}\n"); sys.exit(5)
+    sys.stderr.write(f"[pineforge] transpile error: {e}\n"); advise(e); sys.exit(5)
 except Exception as e:  # syntax / unexpected — still a transpile failure
     sys.stderr.write(f"[pineforge] transpile error: {e}\n"); sys.exit(5)
 PY
@@ -460,20 +509,27 @@ else
     exit 2
 fi
 
-if [[ ! -f "${OHLCV}" ]]; then
+if [[ ! -f "${OHLCV}" && ! "${PINEFORGE_MEMORY_PLAN:-}" =~ ^(1|true|yes|on)$ ]]; then
     echo "error: missing /in/ohlcv.csv (mount with -v path/to/ohlcv.csv:/in/ohlcv.csv:ro)" >&2
     exit 2
 fi
 
+group_limit="$(cat /sys/fs/cgroup/memory.max 2>/dev/null || cat /sys/fs/cgroup/memory/memory.limit_in_bytes 2>/dev/null || true)"
+compiler_memory=()
+if [[ "${group_limit}" =~ ^[0-9]{1,18}$ && "${group_limit}" -lt 1073741824 ]]; then
+    # The compiler knows the memory of the machine, not of the container, and lets what it no longer
+    # needs lie until its heap has doubled. Here it clears up when the heap has grown by 5 per cent. That
+    # takes about twice as long, and the library is the same byte for byte.
+    compiler_memory=(--param ggc-min-expand=5 --param ggc-min-heapsize=8192)
+    if [[ "${group_limit}" -lt 402653184 ]]; then  # said, not refused
+        echo "[pineforge] the container has $((group_limit / 1048576)) MiB, and compiling needs about 384 MiB, for a long script more; PINEFORGE_BUILD_ONLY=1 compiles in a step of its own, so that only this step needs a larger container" >&2
+    fi
+fi
 echo "[pineforge] compiling strategy.cpp ..." >&2
-
-# Same link incantation as tutorial/CMakeLists.txt, condensed:
-# whole-archive forces the c_abi.cpp symbols (pf_version_get,
-# strategy_set_trace_enabled, etc.) into the .so even though the
-# strategy body never references them.
-# -ffp-contract=off is parity-critical: the static lib is built with it
-# (CMakeLists.txt) so FMA contraction can't reassociate float ops. The strategy
-# TU must match or any inlined TA/sizing math drifts at the last ULP.
+# Same link incantation as tutorial/CMakeLists.txt, condensed: whole-archive forces the c_abi.cpp symbols
+# (pf_version_get, strategy_set_trace_enabled, etc.) into the .so even though the strategy body never references them.
+# -ffp-contract=off is parity-critical: the static lib is built with it (CMakeLists.txt) so FMA contraction can't
+# reassociate float ops. The strategy TU must match or any inlined TA/sizing math drifts at the last ULP.
 COMPILE_GUARD_ORIGINAL=false
 if [[ -n "${PINEFORGE_COMPILE_WALL_MS+x}" ||
       -n "${PINEFORGE_COMPILE_AS_BYTES+x}" ||
@@ -529,25 +585,94 @@ PY
     fi
 fi
 
-if [[ "${COMPILE_GUARD_ORIGINAL}" == "true" ||
-      ( -z "${PINEFORGE_COMPILE_WALL_MS+x}" &&
-      -z "${PINEFORGE_COMPILE_AS_BYTES+x}" &&
-      -z "${PINEFORGE_COMPILE_DIAGNOSTIC_MAX_BYTES+x}" ) ]]; then
-g++ -std=c++17 -O2 -ffp-contract=off -fPIC -shared \
+# The Python that both compile paths start with: our_fault(prefix, first_error) is what the user
+# reads when the compiler names an error in C++ that our converter wrote. A full folder and a
+# compiler killed for want of memory are nobody's fault, and there it says what helps.
+our_fault_py() {
+    cat <<'PY'
+import os
+import re
+import sys
+from pathlib import Path
+
+
+def our_fault(prefix, first_error):
+    if "No space left on device" in first_error:
+        folder = os.environ.get("TMPDIR") or "/tmp"
+        helps = ("start the container with --shm-size=256m" if folder == "/dev/shm"
+                 else "free some space there, or name another folder in TMPDIR")
+        return ("[pineforge] The compiler found no space for a file. Its own files lie in"
+                f" {folder}: {helps}.\n")
+    if "Killed signal" in first_error:
+        return ("[pineforge] The compiler was stopped because the container has no memory left."
+                " Compiling needs about 384 MiB, for a long script more: give the container more, or"
+                " compile once with PINEFORGE_BUILD_ONLY=1 in a larger one and run the result here.\n")
+    try:
+        from importlib.metadata import version
+        codegen = version("pineforge-codegen")
+    except Exception:
+        codegen = "unknown"
+    try:
+        header = Path(prefix, "include/pineforge/version.h").read_text(errors="replace")
+        engine = re.search(r'PINEFORGE_VERSION_STRING\s+"([^"]+)"', header).group(1)
+    except Exception:
+        engine = "unknown"
+    return (
+        "[pineforge] This is a fault of ours, not of your script: the C++ compiler refused the"
+        " code that our converter wrote from it.\n"
+        f"[pineforge] The compiler's first error: {first_error}\n"
+        "[pineforge] Please report it at https://github.com/pineforge-4pass/pineforge-codegen-oss/issues\n"
+        f"[pineforge] and send your script and these versions: engine {engine}, codegen {codegen}.\n"
+    )
+PY
+}
+
+# g++ on the strategy's C++. What it says goes where stderr points at the call.
+compile_strategy() {
+g++ -std=c++17 -O2 -ffp-contract=off -fPIC -shared ${compiler_memory[@]+"${compiler_memory[@]}"} \
     -I"${PREFIX}/include" \
     -I/usr/include/eigen3 \
     "${SRC}" \
     -Wl,--whole-archive "${PREFIX}/lib/libpineforge.a" -Wl,--no-whole-archive \
     -o "${SO}" >&2 \
-    || { echo "[pineforge] compile failed" >&2; exit 3; }
+    || return "$?"
+}
+
+if [[ "${COMPILE_GUARD_ORIGINAL}" == "true" ||
+      ( -z "${PINEFORGE_COMPILE_WALL_MS+x}" &&
+      -z "${PINEFORGE_COMPILE_AS_BYTES+x}" &&
+      -z "${PINEFORGE_COMPILE_DIAGNOSTIC_MAX_BYTES+x}" ) ]]; then
+if [[ "${TRANSPILED}" == "true" ]]; then
+    # Our converter wrote this C++: what the compiler says is kept, then printed, so that a
+    # failure can quote its first error.
+    compile_status=0
+    compiler_text="$(compile_strategy 2>&1)" || compile_status=$?
+    if [[ -n "${compiler_text}" ]]; then printf '%s\n' "${compiler_text}" >&2; fi
+    if [[ "${compile_status}" -ne 0 ]]; then
+        echo "[pineforge] compile failed" >&2
+        # A compiler that names no error was stopped by something else: no words then.
+        first_error="$(grep -m1 'No space left on device' <<<"${compiler_text}" ||
+            grep -i -m1 'error: ' <<<"${compiler_text}" || true)"
+        # g++ itself was killed (128 and signal 9), so it could not say so.
+        if [[ -z "${first_error}" && "${compile_status}" -eq 137 ]]; then
+            first_error="Killed signal"
+        fi
+        if [[ -n "${first_error}" ]]; then
+            { our_fault_py; echo 'sys.stderr.write(our_fault(sys.argv[1], sys.argv[2]))'; } \
+                | python3 - "${PREFIX}" "${first_error:0:4000}" || true
+        fi
+        exit 3
+    fi
+else
+    compile_strategy || { echo "[pineforge] compile failed" >&2; exit 3; }
+fi
 
 # --- Selected path: bind the inventory to the C++ and library just built. ---
 # Reached only after g++ linked (a failed link exited 3 above). A refusal ends the
 # run: there is no fallback to the ordinary path and pineforge-run is not started.
 # Without an inventory (a .cpp the caller gave none for) nothing is bound and none is
-# invented; pineforge-run gets no --request-feed-inventory and refuses the run.
+# invented; pineforge-run gets no --request-feed-inventory and needs none.
 inventory_limits=()
-[[ "${PINEFORGE_TV_COMPAT:-}" =~ ^(1|true|yes|on)$ ]] && inventory_limits+=(--tv-compat)
 [[ -n "${PINEFORGE_MAX_INVENTORY_BYTES+x}" ]] && inventory_limits+=(--max-inventory-bytes "${PINEFORGE_MAX_INVENTORY_BYTES}")
 BOUND_INVENTORY=""
 if [[ "${SELECTED}" == "true" ]]; then
@@ -570,7 +695,7 @@ else
     if [[ "${SELECTED}" == "true" && -n "${INVENTORY_IN}" ]]; then
         BOUND_INVENTORY="${WORK}/request_feed_inventory.json"
     fi
-    python3 - "${PREFIX}" "${SRC}" "${SO}" "${BOUND_INVENTORY}" "${INVENTORY_IN}" <<'PY' || exit "$?"
+    { our_fault_py; cat <<'PY'; } | python3 - "${PREFIX}" "${SRC}" "${SO}" "${BOUND_INVENTORY}" "${INVENTORY_IN}" "${TRANSPILED}" ${compiler_memory[@]+"${compiler_memory[@]}"} || exit "$?"
 import ctypes
 import errno
 import fcntl
@@ -651,6 +776,8 @@ class CompileGuard:
             if hard != resource.RLIM_INFINITY and self.address > hard:
                 usage("PINEFORGE_COMPILE_AS_BYTES exceeds the inherited hard limit")
         self.accepted = 0
+        self.said = bytearray()  # what was read and forwarded, to quote a compiler error
+        self.killed = False  # the program itself ended by signal 9
         self.deadline = None if self.wall is None else now_ns() + self.wall * 1000000
         self.original_stderr_flags = fcntl.fcntl(2, fcntl.F_GETFL)
         signal.signal(signal.SIGTERM, cancel)
@@ -787,6 +914,7 @@ class CompileGuard:
                         if self.cap is not None:
                             take = min(take, self.cap - self.accepted)
                         pending.extend(block[:take])
+                        self.said.extend(block[:take])
                         self.accepted += take
                         if take < len(block):
                             latch(GuardFailure(
@@ -808,6 +936,7 @@ class CompileGuard:
             if primary is not None:
                 raise primary
             if driver.returncode != 0:
+                self.killed = driver.returncode == -signal.SIGKILL
                 self.message(failure_message)
                 return 3
             return 0
@@ -825,18 +954,27 @@ class CompileGuard:
 
 
 def main():
-    prefix, source, shared_object, bound_inventory, inventory = sys.argv[1:]
+    prefix, source, shared_object, bound_inventory, inventory, transpiled, *compiler_memory = sys.argv[1:]
     guard = CompileGuard()
     try:
         guard.capture()
         command = [
-            "g++", "-std=c++17", "-O2", "-ffp-contract=off", "-fPIC", "-shared",
+            "g++", "-std=c++17", "-O2", "-ffp-contract=off", "-fPIC", "-shared", *compiler_memory,
             "-I" + prefix + "/include", "-I/usr/include/eigen3", source,
             "-Wl,--whole-archive", prefix + "/lib/libpineforge.a", "-Wl,--no-whole-archive",
             "-o", shared_object,
         ]
         status = guard.run(command, "[pineforge] compile failed\n")
         if status:
+            if transpiled == "true":
+                said = guard.said.split(b"\n")
+                first = next((line for line in said if b"No space left on device" in line), None)
+                if first is None:
+                    first = next((line for line in said if b"error: " in line.lower()), None)
+                if first is None and guard.killed:  # g++ itself, so it could not say so
+                    first = b"Killed signal"
+                if first is not None:
+                    guard.message(our_fault(prefix, first.decode("utf-8", "replace")))
             return status
         if bound_inventory:
             guard.message("[pineforge] binding request-feed inventory ...\n")
@@ -885,7 +1023,7 @@ fi
 # unset env never passes an empty/invalid flag; set limits are forwarded even empty.
 #   PINEFORGE_TRADE_START_MS            unix-ms; suppress orders before it
 #   PINEFORGE_CHART_TZ                  IANA tz for date builtins
-#   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (needs BAR_MAGNIFIER)
+#   PINEFORGE_MAGNIFIER_VOLUME_WEIGHTED 1/true → vw magnifier (when the magnifier runs)
 #   PINEFORGE_SYMINFO                   path to a syminfo.json (see the header)
 #   PINEFORGE_AUX_SECURITY_FEED         auxiliary OHLCV CSV for the chart symbol
 #   PINEFORGE_AUX_SECURITY_INPUT_TF     timeframe of the auxiliary bars
@@ -941,6 +1079,11 @@ ENGINE_ARGV=("${PREFIX}/bin/pineforge-run"
     --generated-cpp     "${SRC}" \
     --transpiled        "${TRANSPILED}" \
     ${extra[@]+"${extra[@]}"})
+# PINEFORGE_MEMORY_PLAN: a plan in place of the run. Without a chart it counts none of its bars.
+if [[ "${PINEFORGE_MEMORY_PLAN:-}" =~ ^(1|true|yes|on)$ ]]; then
+    ENGINE_ARGV+=(--memory-plan)
+    if [[ ! -f "${OHLCV}" ]]; then ENGINE_ARGV+=(--ohlcv ""); fi
+fi
 if [[ "${BUILD_ONLY}" == "true" ]]; then
     run_engine_step manifest "${WORK}" "${SRC}" "${SO}" \
         "${OHLCV}" "${BOUND_INVENTORY}" "${ENGINE_FAILURE_STATUS}" "${ENGINE_ARGV[@]}" \
@@ -948,5 +1091,14 @@ if [[ "${BUILD_ONLY}" == "true" ]]; then
     echo "[pineforge] build complete; engine step not started" >&2
     exit 0
 fi
-"${ENGINE_ARGV[@]}" \
-    || { echo "[pineforge] backtest failed" >&2; exit "${ENGINE_FAILURE_STATUS}"; }
+engine_status=0
+"${ENGINE_ARGV[@]}" || engine_status=$?
+if [[ "${engine_status}" -ne 0 ]]; then
+    # 137 is signal 9. That is how the system ends the largest program of a container that has no memory
+    # left, and the program can't say so itself.
+    if [[ "${engine_status}" -eq 137 && "${group_limit}" =~ ^[0-9]{1,18}$ ]]; then
+        echo "[pineforge] the system has ended the run with signal 9, as it does with the largest program of a container that has no memory left; this one has $((group_limit / 1048576)) MiB; PINEFORGE_CONTAINER_MEMORY_LIMIT_BYTES=auto keeps a run inside, and PINEFORGE_MEMORY_PLAN=1 names the size that it needs" >&2
+    fi
+    echo "[pineforge] backtest failed" >&2
+    exit "${ENGINE_FAILURE_STATUS}"
+fi
