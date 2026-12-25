@@ -1,21 +1,21 @@
 {
   "schema": "pineforge/facts/v1",
   "scoreboard": {
-    "source": "Registry baseline pineforge-parity-baseline-20261225-release-tag-35a6e3c9; digest-verified snapshot 35a6e3c9cefe812b5d609ac0900137786162b28d56e7b0c4c85207b5e834adb7; private evidence sha256:60623aae853c6d2e46ee76d6b54b1252a7150c90913e395d9b19b7ea32ffeb50.",
+    "source": "Registry baseline pineforge-parity-baseline-20261225-release-tag-5739034d; digest-verified snapshot 5739034d467640208291810376f10068a3f9f5acb13fb4849bbf82d934fae8f6; private evidence sha256:2698be4ef8d573498bab8b9d5f5bb8bd7f880033d2e528fa51c2dd101899df94.",
     "provenance": {
-      "baselineId": "pineforge-parity-baseline-20261225-release-tag-35a6e3c9",
-      "snapshotSha256": "35a6e3c9cefe812b5d609ac0900137786162b28d56e7b0c4c85207b5e834adb7",
+      "baselineId": "pineforge-parity-baseline-20261225-release-tag-5739034d",
+      "snapshotSha256": "5739034d467640208291810376f10068a3f9f5acb13fb4849bbf82d934fae8f6",
       "populationSha256": "b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12",
-      "engineCommit": "442bd7608f2921b8138213ea15e5c9d03843e359",
-      "codegenCommit": "a58dc62326cd85cdced83403c2f937473701af70",
-      "promotionDate": "2026-12-25T07:24:48.288Z",
-      "privateEvidenceSha256": "60623aae853c6d2e46ee76d6b54b1252a7150c90913e395d9b19b7ea32ffeb50"
+      "engineCommit": "99e74e6d9817e548975174a387fae9cc9068efe8",
+      "codegenCommit": "09e93490ff424fb059eeed53724720be3703d130",
+      "promotionDate": "2026-12-25T13:49:37.267Z",
+      "privateEvidenceSha256": "2698be4ef8d573498bab8b9d5f5bb8bd7f880033d2e528fa51c2dd101899df94"
     },
-    "id": "pineforge-parity-baseline-20261225-release-tag-35a6e3c9",
+    "id": "pineforge-parity-baseline-20261225-release-tag-5739034d",
     "date": "2026-12-25",
-    "engineCommit": "442bd7608f2921b8138213ea15e5c9d03843e359",
-    "codegenCommit": "a58dc62326cd85cdced83403c2f937473701af70",
-    "snapshotSha256": "35a6e3c9cefe812b5d609ac0900137786162b28d56e7b0c4c85207b5e834adb7",
+    "engineCommit": "99e74e6d9817e548975174a387fae9cc9068efe8",
+    "codegenCommit": "09e93490ff424fb059eeed53724720be3703d130",
+    "snapshotSha256": "5739034d467640208291810376f10068a3f9f5acb13fb4849bbf82d934fae8f6",
     "populationSha256": "b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12",
     "population": 11098,
     "anomaliesExcluded": 18,
@@ -5169,14 +5169,249 @@
           ]
         }
       }
+    },
+    "2.0.2": {
+      "source": "https://github.com/pineforge-4pass/pineforge-engine/blob/v2.0.2/README.md#validation-scoreboard",
+      "scoreboard": {
+        "source": "Registry baseline pineforge-parity-baseline-20261225-release-tag-5739034d; digest-verified snapshot 5739034d467640208291810376f10068a3f9f5acb13fb4849bbf82d934fae8f6; private evidence sha256:f6cd9721853b7c006d634ef55998d8cd1f01fcfad9208601edfab0022cc832cb.",
+        "provenance": {
+          "baselineId": "pineforge-parity-baseline-20261225-release-tag-5739034d",
+          "snapshotSha256": "5739034d467640208291810376f10068a3f9f5acb13fb4849bbf82d934fae8f6",
+          "populationSha256": "b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12",
+          "engineCommit": "99e74e6d9817e548975174a387fae9cc9068efe8",
+          "codegenCommit": "09e93490ff424fb059eeed53724720be3703d130",
+          "promotionDate": "2026-12-25T13:49:37.267Z",
+          "privateEvidenceSha256": "f6cd9721853b7c006d634ef55998d8cd1f01fcfad9208601edfab0022cc832cb"
+        },
+        "id": "pineforge-parity-baseline-20261225-release-tag-5739034d",
+        "date": "2026-12-25",
+        "engineCommit": "99e74e6d9817e548975174a387fae9cc9068efe8",
+        "codegenCommit": "09e93490ff424fb059eeed53724720be3703d130",
+        "snapshotSha256": "5739034d467640208291810376f10068a3f9f5acb13fb4849bbf82d934fae8f6",
+        "populationSha256": "b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12",
+        "population": 11098,
+        "anomaliesExcluded": 18,
+        "graded": 11080,
+        "excellent": 11080,
+        "strong": 0,
+        "belowStrong": 0,
+        "engineErrors": 0,
+        "tiers": {
+          "excellent": 11080,
+          "strong": 0,
+          "moderate": 0,
+          "weak": 0,
+          "minimal": 0,
+          "no-trades": 0
+        },
+        "scopes": {
+          "corpus": {
+            "graded": 308,
+            "excellent": 308,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 308,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          "closed": {
+            "graded": 10772,
+            "excellent": 10772,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 10772,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          }
+        },
+        "excellentPct": 100,
+        "strongPct": 0,
+        "excellentOrStrongPct": 100,
+        "markets": 11,
+        "timeframes": 2,
+        "lanes": 22,
+        "corpusProbes": 308,
+        "closedProbes": 10772,
+        "hardLane": {
+          "symbol": "BINANCE:ETHUSDT.P",
+          "timeframe": "15",
+          "hardProbes": 1139,
+          "corpusProbes": 308,
+          "closedProbes": 831,
+          "graded": 1139,
+          "excellent": 1139,
+          "strong": 0,
+          "belowStrong": 0,
+          "engineErrors": 0,
+          "tiers": {
+            "excellent": 1139,
+            "strong": 0,
+            "moderate": 0,
+            "weak": 0,
+            "minimal": 0,
+            "no-trades": 0
+          }
+        },
+        "pairs": [
+          {
+            "symbol": "BINANCE:ETHUSDT.P",
+            "timeframe": "15",
+            "hardProbes": 1139,
+            "corpusProbes": 308,
+            "closedProbes": 831,
+            "graded": 1139,
+            "excellent": 1139,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 1139,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:BTCUSDT",
+            "timeframe": "15",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 847,
+            "graded": 847,
+            "excellent": 847,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 847,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:BTCUSDT",
+            "timeframe": "1D",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 571,
+            "graded": 571,
+            "excellent": 571,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 571,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          },
+          {
+            "symbol": "BINANCE:ETHUSDT.P",
+            "timeframe": "1D",
+            "hardProbes": 0,
+            "corpusProbes": 0,
+            "closedProbes": 593,
+            "graded": 593,
+            "excellent": 593,
+            "strong": 0,
+            "belowStrong": 0,
+            "engineErrors": 0,
+            "tiers": {
+              "excellent": 593,
+              "strong": 0,
+              "moderate": 0,
+              "weak": 0,
+              "minimal": 0,
+              "no-trades": 0
+            }
+          }
+        ],
+        "otherMarkets": {
+          "lanes": 18,
+          "markets": 9,
+          "additionalTimeframes": 0,
+          "hardProbes": 0,
+          "corpusProbes": 0,
+          "closedProbes": 7930,
+          "graded": 7930,
+          "excellent": 7930,
+          "strong": 0,
+          "belowStrong": 0,
+          "engineErrors": 0,
+          "tiers": {
+            "excellent": 7930,
+            "strong": 0,
+            "moderate": 0,
+            "weak": 0,
+            "minimal": 0,
+            "no-trades": 0
+          },
+          "timeframes": [
+            {
+              "timeframe": "15",
+              "lanes": 9,
+              "graded": 5235,
+              "excellent": 5235,
+              "strong": 0,
+              "belowStrong": 0,
+              "engineErrors": 0,
+              "tiers": {
+                "excellent": 5235,
+                "strong": 0,
+                "moderate": 0,
+                "weak": 0,
+                "minimal": 0,
+                "no-trades": 0
+              }
+            },
+            {
+              "timeframe": "1D",
+              "lanes": 9,
+              "graded": 2695,
+              "excellent": 2695,
+              "strong": 0,
+              "belowStrong": 0,
+              "engineErrors": 0,
+              "tiers": {
+                "excellent": 2695,
+                "strong": 0,
+                "moderate": 0,
+                "weak": 0,
+                "minimal": 0,
+                "no-trades": 0
+              }
+            }
+          ]
+        }
+      }
     }
   },
   "activeInventory": {
     "schema": "pineforge/facts-active-inventory/v1",
-    "source": "Active population b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12 pinned by baseline pineforge-parity-baseline-20261225-release-tag-35a6e3c9.",
-    "baselineId": "pineforge-parity-baseline-20261225-release-tag-35a6e3c9",
+    "source": "Active population b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12 pinned by baseline pineforge-parity-baseline-20261225-release-tag-5739034d.",
+    "baselineId": "pineforge-parity-baseline-20261225-release-tag-5739034d",
     "populationSha256": "b0a74a1bbfa02f355244e4416e9f8b8c43ab2805d1a768ffca5d37bbb4d90a12",
-    "engineCommit": "442bd7608f2921b8138213ea15e5c9d03843e359",
+    "engineCommit": "99e74e6d9817e548975174a387fae9cc9068efe8",
     "tvTrades": 5576624,
     "corpusProbes": 308,
     "corpusScripts": 308,
