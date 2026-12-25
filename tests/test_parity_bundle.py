@@ -123,15 +123,26 @@ def wrong_commit(client):
     client.commits["engine"] = "b" * 40
 
 
-def manifest_subset(client):
+def named_but_missing(client):
     value = copy.deepcopy(MANIFEST)
-    value["files"].pop()
+    value["files"].append({"source": "scripts/missing.py", "destination": "missing.py"})
     client.mutate_manifest(value)
 
 
-def manifest_superset(client):
+def empty_manifest(client):
+    client.mutate_manifest({**MANIFEST, "files": []})
+
+
+def reserved_destination(client):
+    # The two files that the hub itself writes beside the payload.
     value = copy.deepcopy(MANIFEST)
-    value["files"].append({"source": "scripts/unapproved.py", "destination": "unapproved.py"})
+    value["files"][0]["destination"] = "PARITY-MANIFEST.json"
+    client.mutate_manifest(value)
+
+
+def unknown_row(client):
+    value = copy.deepcopy(MANIFEST)
+    value["files"][0]["mode"] = "0755"
     client.mutate_manifest(value)
 
 
@@ -189,8 +200,10 @@ def followed_symlink_source(client):
 
 NEGATIVE_ROWS = (
     ("wrong_commit", wrong_commit, "parity source file missing"),
-    ("manifest_subset", manifest_subset, "parity manifest payload differs from approved allowlist"),
-    ("manifest_superset", manifest_superset, "parity manifest payload differs from approved allowlist"),
+    ("named_but_missing", named_but_missing, "parity source file missing"),
+    ("empty_manifest", empty_manifest, "empty parity source inventory"),
+    ("reserved_destination", reserved_destination, "parity path is unsafe"),
+    ("unknown_row", unknown_row, "parity manifest has an unknown form"),
     ("noncanonical_manifest", noncanonical_manifest, "parity manifest is not canonical"),
     ("empty_file", empty_source, "parity payload is empty"),
     ("bad_hash", bad_blob_hash, "parity payload blob digest differs"),

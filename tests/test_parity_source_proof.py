@@ -93,8 +93,12 @@ def empty_inventory(client, root):
 
 
 def extra_unapproved_file(client, root):
+    (root / "unapproved.py").write_bytes(b"not on the engine's list\n")
+
+
+def named_but_missing(client, root):
     value = copy.deepcopy(MANIFEST)
-    value["files"].append({"source": "scripts/unapproved.py", "destination": "unapproved.py"})
+    value["files"].append({"source": "scripts/missing.py", "destination": "missing.py"})
     raw = canonical(value)
     client.mutate_manifest(value)
     write_bundle(root, manifest_raw=raw)
@@ -128,6 +132,7 @@ NEGATIVE_ROWS = (
     ("altered_manifest", altered_manifest, "parity source manifest differs from tagged source"),
     ("empty_inventory", empty_inventory, "empty parity source inventory"),
     ("extra_unapproved_file", extra_unapproved_file, "unapproved parity source file"),
+    ("named_but_missing", named_but_missing, "parity source file missing"),
     ("wrong_source_commit", wrong_source_commit, "parity descriptor commit differs from engine tag"),
     ("local_payload_mismatch", local_payload_mismatch, "parity source bytes differ"),
 )

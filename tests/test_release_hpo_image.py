@@ -388,14 +388,11 @@ def _without_guard_policy(text: str) -> str:
 
 def _without_parity_carrier(text: str) -> str:
     """Remove only the exact carrier additions before checking the old pin."""
-    declaration = json.loads(
-        (REPO / "tests/fixtures/parity-bundle.json").read_text(encoding="utf-8"))
-    names = ["PARITY-MANIFEST.json",
-             *sorted(row["destination"] for row in declaration["files"])]
     # Match complete instructions: added commands must not disappear when the
     # historical runtime is normalized, even inside the parity section.
-    carrier = r'''# The parity carrier is separate from the engine harness. SUMS checks exactly
-# the descriptor and six reviewed payloads; it is excluded from its own list.
+    carrier = r'''# The parity carrier is separate from the engine harness. Its files are those of
+# the engine's own list: the descriptor names them, and the build argument binds
+# the descriptor's bytes. SUMS checks exactly the descriptor and these files.
 # Runtime inventory reads these files; no image entrypoint executes them.
 # This root RUN creates root-owned files without the stage's private metadata.
 RUN --mount=type=bind,source=.,target=/tmp/pineforge-context,ro \
@@ -423,16 +420,10 @@ RUN set -eu; \
       if [ -L /opt/pineforge/parity ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
       if [ ! -d /opt/pineforge/parity ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
       cd /opt/pineforge/parity; \
-      want="@NAMES@"; \
       for path in ./* ./.[!.]* ./..?*; do \
-        [ -e "$path" ] || [ -L "$path" ] || continue; \
         if [ -L "$path" ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
-        case "${path#./}" in \
-          @FILES@) ;; \
-          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
-        esac; \
       done; \
-      for name in $want PARITY-SHA256SUMS; do \
+      for name in PARITY-MANIFEST.json PARITY-SHA256SUMS; do \
         if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
         if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
       done; \
@@ -440,14 +431,25 @@ RUN set -eu; \
       if [ "${actual%% *}" != "${descriptor_sha256}" ]; then \
         echo "parity descriptor hash differs from binding" >&2; exit 1; \
       fi; \
+      want="PARITY-MANIFEST.json $(python3 -I -S -c 'import json; print(*sorted(json.load(open("PARITY-MANIFEST.json"))["payload_sha256"]))')"; \
+      for path in ./* ./.[!.]* ./..?*; do \
+        [ -e "$path" ] || continue; \
+        name="${path#./}"; \
+        case "$name" in *[!A-Za-z0-9_.-]*) name=/ ;; esac; \
+        case " $want PARITY-SHA256SUMS " in \
+          *" $name "*) ;; \
+          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
+        esac; \
+      done; \
+      for name in $want; do \
+        if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
+        if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
+      done; \
       listed="$(sed 's/^[0-9a-f]\{64\}  //' PARITY-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
-      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne @COUNT@ ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
+      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne "$(printf '%s\n' $want | wc -l)" ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
       if ! sha256sum -c --strict PARITY-SHA256SUMS; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
-      echo "parity: seven files match PARITY-SHA256SUMS"; \
+      echo "parity: every file of the engine's list matches PARITY-SHA256SUMS"; \
     fi''' + "\n\n"
-    carrier = (carrier.replace("@NAMES@", " ".join(names))
-               .replace("@FILES@", "|".join(sorted([*names, "PARITY-SHA256SUMS"])))
-               .replace("@COUNT@", str(len(names))))
     for fragment in ("ARG PARITY_DESCRIPTOR_SHA256\n",
                      "ARG PARITY_CARRIER=0\n", carrier):
         if text.count(fragment) != 1:
