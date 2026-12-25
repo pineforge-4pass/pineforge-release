@@ -25,6 +25,7 @@ FILES=(
   quota_columns.py
   request_feed_inventory.py
   run_execution_observer.py
+  run_failure_codes.json
   run_json.py
   run_phase_transport.py
   run_quota.py
@@ -47,7 +48,7 @@ BASE="https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/${REF}/
   || { echo "ERROR: FILES must be sorted and without repeats" >&2; exit 1; }
 
 for f in "${FILES[@]}"; do
-  curl -fsSL "${BASE}/${f}" -o "docker/${f}"
+  curl -fsSL --max-time 30 --retry 4 --retry-delay 5 --retry-all-errors "${BASE}/${f}" -o "docker/${f}"
   [ -s "docker/${f}" ] || { echo "ERROR: docker/${f} came back empty from pineforge-engine ${REF}" >&2; exit 1; }
 done
 

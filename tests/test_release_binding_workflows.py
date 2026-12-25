@@ -537,7 +537,7 @@ class PublishParityGlueTests(unittest.TestCase):
 
         for problem, message in (
                 ("missing_source", "parity source file missing"),
-                ("unapproved_source", "parity manifest payload differs from approved allowlist"),
+                ("unapproved_source", "parity source file missing"),
                 ("bad_blob_hash", "parity payload blob digest differs")):
             with self.subTest(problem=problem), tempfile.TemporaryDirectory() as temporary:
                 base = Path(temporary)

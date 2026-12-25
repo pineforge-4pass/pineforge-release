@@ -285,8 +285,6 @@ def parity_source_proof(client, version, bundle_root):
     match(COMMIT, commit)
     try:
         source = parity.read_source_bundle(client, commit)
-    except parity.SourceAllowlistError as error:
-        raise Invalid("unapproved parity source file") from error
     except parity.SourceManifestError as error:
         raise Invalid("parity source manifest differs from tagged source") from error
     return parity.verify_bundle(bundle_root, source)

@@ -19,6 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
 sys.path.insert(0, str(ROOT / "tests"))
 
+import release_contract as contract
 import test_release_hpo_image as image_tests
 from parity_bundle import sync_parity_bundle
 from test_parity_source_proof import ROWS, TaggedEngineFixture, write_bundle
@@ -88,14 +89,14 @@ class ParityImageTests(unittest.TestCase):
         names = ["PARITY-MANIFEST.json", *sorted(row["destination"] for row in ROWS)]
         self.assertEqual(done.stdout.splitlines(),
                          [name + ": OK" for name in names]
-                         + ["parity: seven files match PARITY-SHA256SUMS"])
+                         + ["parity: every file of the engine's list matches PARITY-SHA256SUMS"])
         self.assertEqual({p.name: p.read_bytes() for p in installed.iterdir()}, files)
 
     def assert_refuses(self, root, binding, message):
         done = self.replay(root, binding)
         self.assertNotEqual(done.returncode, 0, done.stdout + done.stderr)
         self.assertIn(message, done.stderr.splitlines())
-        self.assertNotIn("parity: seven files match PARITY-SHA256SUMS", done.stdout)
+        self.assertNotIn("parity: every file of the engine's list matches PARITY-SHA256SUMS", done.stdout)
 
     def assert_copy_control(self, base, client):
         base.mkdir()
@@ -137,7 +138,7 @@ class ParityImageTests(unittest.TestCase):
         self.assertEqual(stat.S_IMODE(source.stat().st_mode), 0o700)
         done = self.replay(installed, binding)
         self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
-        self.assertIn("parity: seven files match PARITY-SHA256SUMS", done.stdout.splitlines())
+        self.assertIn("parity: every file of the engine's list matches PARITY-SHA256SUMS", done.stdout.splitlines())
         return files
 
     def test_release_stage_carries_parity_and_retains_harness_and_abi_checks(self):
@@ -153,8 +154,9 @@ class ParityImageTests(unittest.TestCase):
         self.assertIn("PYTHONDONTWRITEBYTECODE=1", self.release.text)
         self.assertLess(self.release.text.index("RUN --mount="),
                         self.release.text.index("\nUSER 10001"))
-        expected = " ".join(["PARITY-MANIFEST.json", *sorted(row["destination"] for row in ROWS)])
-        self.assertIn('want="' + expected + '";', self.check)
+        # The image's text names no file of the bundle: a second list would refuse the engine's next one.
+        for row in ROWS:
+            self.assertNotIn(row["destination"], self.dockerfile)
         self.assertIn("sha256sum -c --strict PARITY-SHA256SUMS", self.check)
         self.assertNotIn("|| true", self.check)
         self.assertIn("PARITY_DESCRIPTOR_SHA256", self.check)
@@ -208,6 +210,28 @@ class ParityImageTests(unittest.TestCase):
                 self.assertEqual(done.returncode, 1, done.stdout + done.stderr)
                 self.assertEqual(done.stderr.splitlines(), [message])
                 self.assertEqual(list(installed.iterdir()), [])
+
+    def test_the_engines_own_list_goes_the_whole_way_with_a_file_more_or_less(self):
+        """Tagged source, synced bundle, the release's wire identity and the image's own check: which files
+        belong to the bundle is said by the engine alone."""
+        route = {"source": "scripts/program_route.py", "destination": "program_route.py"}
+        for label, rows in (("as in 2.0.0", ROWS), ("one more", (*ROWS, route)), ("one less", ROWS[1:])):
+            with self.subTest(list=label), tempfile.TemporaryDirectory() as temporary:
+                base = Path(temporary)
+                client = TaggedEngineFixture()
+                client.install_source(route["source"], b"# where the C++ program lies\n")
+                client.mutate_manifest({"schema": "pineforge/engine-parity-source/v1", "files": list(rows)})
+                identity = sync_parity_bundle(client, "v" + str(client.v), base / "bundle")
+                files = {path.name: path.read_bytes() for path in (base / "bundle").iterdir()}
+                self.assertEqual(set(files), {"PARITY-MANIFEST.json", "PARITY-SHA256SUMS",
+                                              *(row["destination"] for row in rows)})
+                engine = {"version": str(client.v), "tag": "v" + str(client.v), "commit": identity["engine_commit"],
+                          "parity": {"schema": "pineforge/parity-descriptor/v1", **identity}}
+                inventory = {name: digest(raw) for name, raw in files.items()}
+                self.assertEqual(contract.validate_parity(engine, {"parity": inventory}), engine["parity"])
+                done = self.replay(self.layout(base / "installed", files), identity["descriptor_sha256"])
+                self.assertEqual(done.returncode, 0, done.stdout + done.stderr)
+                self.assertEqual(done.stdout.count(": OK\n"), len(rows) + 1)
 
     def test_complete_fixture_passes_the_actual_run_instruction(self):
         with tempfile.TemporaryDirectory() as temporary:

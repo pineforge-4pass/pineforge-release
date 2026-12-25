@@ -96,8 +96,12 @@ RUN --mount=type=secret,id=github_token set -eu; \
     if [ -s /run/secrets/github_token ]; then \
       header="Authorization: Basic $(printf 'x-access-token:%s' "$(cat /run/secrets/github_token)" | base64 -w0)"; \
     fi; \
-    GIT_AUTH_HEADER="$header" git --config-env=http.extraHeader=GIT_AUTH_HEADER fetch --depth=1 --no-tags \
-      https://github.com/pineforge-4pass/pineforge-engine.git "$ref"; \
+    for attempt in 1 2 3; do \
+      if GIT_AUTH_HEADER="$header" git --config-env=http.extraHeader=GIT_AUTH_HEADER fetch --depth=1 --no-tags \
+        https://github.com/pineforge-4pass/pineforge-engine.git "$ref"; then break; fi; \
+      [ "$attempt" != 3 ] || exit 1; \
+      sleep 5; \
+    done; \
     git checkout -q --detach FETCH_HEAD; \
     test "$(cat VERSION)" = "${ENGINE_VERSION}"
 
@@ -169,10 +173,10 @@ COPY --from=engine  /opt/pineforge/licenses  /opt/pineforge/licenses
 COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run
 COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so /opt/pineforge/lib/libpineforge_window_plan.so
 COPY --from=codegen /opt/codegen             /opt/pineforge/pycodegen
-# The harness is the engine's runtime files for the pinned engine tag, all seventeen and nothing
+# The harness is the engine's runtime files for the pinned engine tag, all eighteen and nothing
 # else: scripts/sync-harness.sh writes them into docker/ and records their sha256 in
 # HARNESS-SHA256SUMS, which the build checks below. entrypoint.sh calls
-# bind_compiled_inventory.py; Python helpers import modules from this directory.
+# bind_compiled_inventory.py; Python helpers take modules and one data file from this directory.
 COPY docker/run_json.py   /opt/pineforge/bin/run_json.py
 COPY docker/entrypoint.sh /opt/pineforge/bin/entrypoint.sh
 COPY docker/bind_compiled_inventory.py /opt/pineforge/bin/bind_compiled_inventory.py
@@ -186,6 +190,7 @@ COPY docker/pineforge_sink_to_json.py   /opt/pineforge/bin/pineforge_sink_to_jso
 COPY docker/quota_columns.py           /opt/pineforge/bin/quota_columns.py
 COPY docker/request_feed_inventory.py  /opt/pineforge/bin/request_feed_inventory.py
 COPY docker/run_execution_observer.py  /opt/pineforge/bin/run_execution_observer.py
+COPY docker/run_failure_codes.json     /opt/pineforge/bin/run_failure_codes.json
 COPY docker/run_phase_transport.py     /opt/pineforge/bin/run_phase_transport.py
 COPY docker/run_quota.py               /opt/pineforge/bin/run_quota.py
 COPY docker/selected_window_plan.py    /opt/pineforge/bin/selected_window_plan.py
@@ -196,18 +201,18 @@ RUN chmod +x /opt/pineforge/bin/entrypoint.sh /opt/pineforge/bin/run_json.py
 # Every harness file in the image must be byte for byte the engine's file at the ref that
 # scripts/sync-harness.sh synced from: the script recorded the sha256 of each fetched file in
 # HARNESS-SHA256SUMS and the build recomputes them here, on the installed files. The sums file
-# must name exactly the seventeen files above, in sorted order. Only pineforge-run may sit beside them;
+# must name exactly the eighteen files above, in sorted order. Only pineforge-run may sit beside them;
 # a missing, extra, changed or empty entry fails the build.
 RUN set -eu; \
     cd /opt/pineforge/bin; \
-    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
+    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_failure_codes.json run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
     listed="$(sed 's/^[0-9a-f]\{64\}  //' HARNESS-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
     present="$(LC_ALL=C ls -A | grep -vx -e HARNESS-SHA256SUMS -e pineforge-run | tr '\n' ' ' | sed 's/ $//')"; \
     if [ "$listed" != "$want" ] || [ "$present" != "$want" ]; then \
       echo "ERROR: HARNESS-SHA256SUMS lists [${listed}] and bin/ holds [${present}]; both must be exactly [${want}]" >&2; exit 1; \
     fi; \
     sha256sum -c --strict HARNESS-SHA256SUMS; \
-    echo "harness: the seventeen files match HARNESS-SHA256SUMS"
+    echo "harness: the eighteen files match HARNESS-SHA256SUMS"
 
 # The harness (run_json.py) mirrors the engine's C structs; it must be the copy
 # from the pinned engine tag. Fail the build if its ABI differs from the header
@@ -220,8 +225,9 @@ RUN set -eu; \
     fi; \
     echo "harness ABI ${have} matches engine ${ENGINE_VERSION}"
 
-# The parity carrier is separate from the engine harness. SUMS checks exactly
-# the descriptor and six reviewed payloads; it is excluded from its own list.
+# The parity carrier is separate from the engine harness. Its files are those of
+# the engine's own list: the descriptor names them, and the build argument binds
+# the descriptor's bytes. SUMS checks exactly the descriptor and these files.
 # Runtime inventory reads these files; no image entrypoint executes them.
 # This root RUN creates root-owned files without the stage's private metadata.
 RUN --mount=type=bind,source=.,target=/tmp/pineforge-context,ro \
@@ -249,16 +255,10 @@ RUN set -eu; \
       if [ -L /opt/pineforge/parity ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
       if [ ! -d /opt/pineforge/parity ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
       cd /opt/pineforge/parity; \
-      want="PARITY-MANIFEST.json derive_corpus_feeds.py parity_paths.py pf_release_run.py run_parity_jailed.py run_strategy.py verify_corpus.py"; \
       for path in ./* ./.[!.]* ./..?*; do \
-        [ -e "$path" ] || [ -L "$path" ] || continue; \
         if [ -L "$path" ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
-        case "${path#./}" in \
-          PARITY-MANIFEST.json|PARITY-SHA256SUMS|derive_corpus_feeds.py|parity_paths.py|pf_release_run.py|run_parity_jailed.py|run_strategy.py|verify_corpus.py) ;; \
-          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
-        esac; \
       done; \
-      for name in $want PARITY-SHA256SUMS; do \
+      for name in PARITY-MANIFEST.json PARITY-SHA256SUMS; do \
         if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
         if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
       done; \
@@ -266,10 +266,24 @@ RUN set -eu; \
       if [ "${actual%% *}" != "${descriptor_sha256}" ]; then \
         echo "parity descriptor hash differs from binding" >&2; exit 1; \
       fi; \
+      want="PARITY-MANIFEST.json $(python3 -I -S -c 'import json; print(*sorted(json.load(open("PARITY-MANIFEST.json"))["payload_sha256"]))')"; \
+      for path in ./* ./.[!.]* ./..?*; do \
+        [ -e "$path" ] || continue; \
+        name="${path#./}"; \
+        case "$name" in *[!A-Za-z0-9_.-]*) name=/ ;; esac; \
+        case " $want PARITY-SHA256SUMS " in \
+          *" $name "*) ;; \
+          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
+        esac; \
+      done; \
+      for name in $want; do \
+        if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
+        if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
+      done; \
       listed="$(sed 's/^[0-9a-f]\{64\}  //' PARITY-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
-      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne 7 ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
+      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne "$(printf '%s\n' $want | wc -l)" ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
       if ! sha256sum -c --strict PARITY-SHA256SUMS; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
-      echo "parity: seven files match PARITY-SHA256SUMS"; \
+      echo "parity: every file of the engine's list matches PARITY-SHA256SUMS"; \
     fi
 
 ENV PINEFORGE_PREFIX=/opt/pineforge \
@@ -470,7 +484,7 @@ COPY --from=hpo-wheel /opt/hpo              /opt/pineforge/hpo
 COPY --from=hpo-wheel /opt/hpo-licenses     /opt/pineforge/licenses
 COPY --from=hpo-native /tmp/hpo-build/bin/pineforge-hpo-native /opt/pineforge/pineforge-hpo-native
 COPY --from=hpo-native /opt/hpo-native-licenses /opt/pineforge/licenses/pineforge-hpo/THIRD_PARTY_LICENSES
-# Hub-owned additions live outside the engine's seventeen-file bin/ directory.
+# Hub-owned additions live outside the engine's eighteen-file bin/ directory.
 COPY docker/entrypoint-dispatch.sh /opt/pineforge/entrypoint-dispatch.sh
 COPY docker/LICENSE-SHA256SUMS /opt/pineforge/licenses/LICENSE-SHA256SUMS
 RUN chmod +x /opt/pineforge/entrypoint-dispatch.sh /opt/pineforge/pineforge-hpo-native

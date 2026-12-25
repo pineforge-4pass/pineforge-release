@@ -2,7 +2,7 @@
 """Wiring checks: the release workflows run scripts/release_pair.py where its
 rules apply and never fall back to an rc-unsafe version sort, the
 notify-consumers decision (no dispatch to the application for a prerelease) is
-run under bash, and the engine's runtime harness (seventeen files) is synced from
+run under bash, and the engine's runtime harness (eighteen files) is synced from
 the pinned engine tag by one script and checked against recorded sha256 values
 when the image is built (the Dockerfile's check is run under bash on temporary
 directories). The source mirror wiring checks use PyYAML to parse the workflows."""
@@ -388,7 +388,11 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
         if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
           echo '::error::expected an existing vX.Y.Z or vX.Y.Z-rc.N tag'; exit 1
         fi
-        git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main'
+        for _attempt in 1 2 3; do
+          git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main' && break
+          [ "$_attempt" != 3 ] || exit 1
+          sleep 5
+        done
         if ! TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
           echo "::error::release tag ${TAG} does not exist or does not peel to a commit"; exit 1
         fi
@@ -422,7 +426,8 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
     }
     FAILURE_IF = (
         "${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || "
-        "contains(needs.*.result, 'failure')) }}"
+        "contains(needs.*.result, 'failure') || needs.prepare.result == 'cancelled' || "
+        "needs.arm64-cache.result == 'cancelled' || needs.publish.result == 'cancelled') }}"
     )
     FINALIZE_IF = (
         "${{ !cancelled() && needs.tag-guard.result == 'success' && "
@@ -2378,6 +2383,22 @@ class Arm64CacheWorkflowTest(unittest.TestCase):
                 context = {"needs": {name: {"result": result} for name, result in results.items()}}
                 self.assertIs(wfrun.evaluate_if(condition, context), goes_on)
 
+    def test_the_alarm_hears_a_job_that_failed_and_one_that_ran_out_of_time(self):
+        """The finalizer alone may end as 'cancelled' in silence: a newer one has taken its place."""
+        with patch.object(sys, "path", [str(REPO / "tools/release-dry-run"), *sys.path]), \
+                patch.object(sys, "dont_write_bytecode", True):
+            import wfrun
+        job = _workflow("publish.yml")["jobs"]["failure-report"]
+        quiet = dict.fromkeys(job["needs"], "success")
+        self.assertEqual(set(quiet), {"tag-guard", "prepare", "arm64-cache", "publish", "notify-consumers"})
+        cases = [("all well", {}, False), ("a stored candidate", {"arm64-cache": "skipped", "publish": "skipped"}, False)]
+        cases += [(f"{name} {result}", {name: result}, (name, result) != ("notify-consumers", "cancelled"))
+                  for name in quiet for result in ("failure", "cancelled")]
+        for label, changed, heard in cases:
+            with self.subTest(case=label):
+                context = {"needs": {name: {"result": result} for name, result in {**quiet, **changed}.items()}}
+                self.assertIs(wfrun.evaluate_if(job["if"], context), heard)
+
 
 class AppScopeTest(unittest.TestCase):
     def test_release_jobs_use_protected_environment_and_scoped_tokens(self):
@@ -2999,7 +3020,7 @@ class RedeliverWorkflowTest(unittest.TestCase):
 
 
 class HarnessSyncTest(unittest.TestCase):
-    """The release image carries exactly the engine's seventeen runtime harness files. One script holds
+    """The release image carries exactly the engine's eighteen runtime harness files. One script holds
     the list and syncs it from the pinned engine tag; the Dockerfile installs that list and checks
     the installed files against the sums the script recorded. Text checks only: nothing is fetched
     or built here."""
@@ -3014,9 +3035,11 @@ class HarnessSyncTest(unittest.TestCase):
                "pineforge_report_deadlines.py", "pineforge_report_supervise.py",
                "pineforge_result_file.py", "pineforge_sink_finalize.py", "pineforge_sink_to_json.py",
                "quota_columns.py", "request_feed_inventory.py", "run_execution_observer.py",
-               "run_json.py", "run_phase_transport.py", "run_quota.py",
+               "run_failure_codes.json", "run_json.py", "run_phase_transport.py", "run_quota.py",
                "selected_window_plan.py", "selected_window_report.py")
     SUMS = "HARNESS-SHA256SUMS"
+    # The transpiler's package is the one import that lives elsewhere in the image, in pycodegen/.
+    ELSEWHERE = frozenset({"pineforge_codegen"})
 
     @classmethod
     def setUpClass(cls):
@@ -3026,16 +3049,69 @@ class HarnessSyncTest(unittest.TestCase):
         cls.listed = array.group(1).split() if array else []
         cls.copied = re.findall(r"^COPY docker/(\S+)\s+/opt/pineforge/bin/(\S+)\s*$", cls.dockerfile, re.M)
 
-    def test_the_list_is_the_seventeen_engine_harness_files(self):
+    def test_the_list_is_the_eighteen_engine_harness_files(self):
         self.assertEqual(self.listed, list(self.HARNESS))
         for name in self.MODULES:
             with self.subTest(module=name):
                 self.assertIn(name, self.listed)
 
-    def test_the_seventeen_files_are_committed_in_docker(self):
+    def test_the_eighteen_files_are_committed_in_docker(self):
         for name in self.HARNESS:
             with self.subTest(file=name):
                 self.assertTrue((REPO / "docker" / name).is_file())
+
+    @classmethod
+    def _beside(cls, name: str, text: str) -> set[str]:
+        """The files that a harness file takes from its own directory. For Python: each module it imports
+        that is neither Python's own nor in ELSEWHERE, and each name it puts beside __file__. For the
+        shell script: each file it runs under the image's bin/."""
+        if name.endswith(".sh"):
+            return set(re.findall(r"/bin/([\w.-]+\.\w+)\"", text))
+        if not name.endswith(".py"):
+            return set()
+        modules, files = set(), set()
+        for node in ast.walk(ast.parse(text)):
+            if isinstance(node, ast.Import):
+                modules.update(alias.name.split(".")[0] for alias in node.names)
+            elif isinstance(node, ast.ImportFrom):
+                # `from . import a` names no module: the names behind it are the files.
+                modules.update([node.module.split(".")[0]] if node.module else [alias.name for alias in node.names])
+            elif isinstance(node, ast.Call) and getattr(node.func, "attr", "") in ("with_name", "join", "joinpath") \
+                    and "__file__" in ast.unparse(node):
+                files.update(arg.value for arg in node.args if isinstance(arg, ast.Constant))
+            elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div) and isinstance(node.right, ast.Constant):
+                left = ast.unparse(node.left)
+                if "__file__" in left and left.count(".parent") == 1:
+                    files.add(node.right.value)
+        return files | {module + ".py" for module in modules - set(sys.stdlib_module_names) - cls.ELSEWHERE}
+
+    def test_every_file_that_a_harness_file_takes_from_its_own_directory_is_on_the_list(self):
+        """The image of 2.0.0 has pineforge_report_supervise.py without the run_failure_codes.json that it
+        opens beside itself. Every check of the list was green, because the list was complete in itself."""
+        needs = {name: self._beside(name, (REPO / "docker" / name).read_text(encoding="utf-8")) for name in self.listed}
+        for name, beside in needs.items():
+            with self.subTest(file=name):
+                self.assertEqual(sorted(beside - set(self.listed)), [])
+        # One need of each kind is really seen: an import, a name beside __file__ and a file run by the shell.
+        self.assertIn("pf_sink.py", needs["run_json.py"])
+        self.assertIn("run_failure_codes.json", needs["pineforge_report_supervise.py"])
+        self.assertIn("bind_compiled_inventory.py", needs["entrypoint.sh"])
+
+    def test_each_way_to_name_a_file_beside_a_program_is_seen(self):
+        for line in ("import ghost", "import json, ghost as g", "from ghost import a", "def f():\n    import ghost",
+                     "from . import ghost as g", "from .ghost import a",
+                     'Path(__file__).with_name("ghost.py")', '(Path(__file__).resolve().parent / "ghost.py").open()',
+                     'Path(__file__).parent.joinpath("ghost.py")',
+                     'os.path.join(os.path.dirname(os.path.abspath(__file__)), "ghost.py")'):
+            with self.subTest(line=line):
+                self.assertEqual(self._beside("a.py", line + "\n"), {"ghost.py"})
+        for line in ("import json", "import os.path", "from pineforge_codegen.a import b", 'Path("ghost.py")',
+                     'Path(__file__).resolve().parent.parent / "lib" / "ghost.so"'):
+            with self.subTest(line=line):
+                self.assertEqual(self._beside("a.py", line + "\n"), set())
+        shell = '#!/usr/bin/env bash\npython3 "${PREFIX}/bin/ghost.py" \\\n  "${PREFIX}/bin/pineforge-run"\n'
+        self.assertEqual(self._beside("a.sh", shell), {"ghost.py"})
+        self.assertEqual(self._beside("a.json", '{"import": "ghost.py"}'), set())
 
     @classmethod
     def _sums_problems(cls, sums: Path, docker: Path) -> list[str]:
@@ -3052,7 +3128,7 @@ class HarnessSyncTest(unittest.TestCase):
         for name in names:
             if name.endswith("_test.py") or name.upper().startswith("README"):
                 problems.append(f"test or readme: {name}")
-        # the seventeen files, in the order of the script's list and of the build's check: none missing, extra or twice
+        # the eighteen files, in the order of the script's list and of the build's check: none missing, extra or twice
         if names != list(cls.HARNESS):
             problems.append("names")
         for digest, name in entries:
@@ -3073,7 +3149,7 @@ class HarnessSyncTest(unittest.TestCase):
         digest, name = lines[3].rstrip("\n").split("  ")
         ghost = "ghost.py"
         self.assertFalse((docker / ghost).exists(), ghost)
-        # a real file that is not one of the seventeen, with its real hash: an extra entry that is neither wrong nor absent
+        # a real file that is not one of the eighteen, with its real hash: an extra entry that is neither wrong nor absent
         extra = f"{hashlib.sha256((docker / 'Dockerfile').read_bytes()).hexdigest()}  Dockerfile\n"
         flipped = ("1" if digest[0] == "0" else "0") + digest[1:]
         forced = {
@@ -3160,8 +3236,41 @@ class HarnessSyncTest(unittest.TestCase):
         self.assertIn('ref="${PF_ENGINE_REF:-refs/tags/v${ENGINE_VERSION}}"', self.dockerfile)
         self.assertNotIn("PF_ENGINE_REF", (WORKFLOWS / "publish.yml").read_text(encoding="utf-8"))
 
+    @staticmethod
+    def _fetches(text: str) -> list[tuple[str, bool]]:
+        """Each command line that runs curl or `git fetch`, and whether it is tried again: by curl itself, or
+        because it stands in a loop that counts its tries. A loop over files is no second try."""
+        found, loops = [], []
+        for line in text.replace("\\\n", " ").splitlines():
+            code = line.strip()
+            if code.startswith("#"):
+                continue
+            loops += [bool(re.match(r"\w+ in (?:1 2 3\b|\$\(seq 1 )", head))
+                      for head in re.findall(r"\b(?:for|while|until) (.*?);\s*do\b", code)]
+            if re.search(r"\bcurl -|\bgit\b[^;|&]* fetch -", code):
+                found.append((code, "--retry " in code or any(loops)))
+            for _ in re.findall(r"(?:^|;\s*)done\b", code):
+                loops.pop()
+        return found
+
+    def test_every_fetch_of_the_release_chain_is_tried_again(self):
+        """One 503 of GitHub's raw files stopped release 2.0.1 before its commit."""
+        paths = [WORKFLOWS / name for name in ("handle-upstream.yml", "publish.yml", "image-cache-arm64.yml")]
+        fetches = [(path.name, *row) for path in (*paths, REPO / "scripts/sync-harness.sh", REPO / "docker/Dockerfile")
+                   for row in self._fetches(path.read_text(encoding="utf-8"))]
+        self.assertGreaterEqual(len(fetches), 13)
+        self.assertEqual([(name, code) for name, code, again in fetches if not again], [])
+        for text, again in (("curl -fsSL a\n", False), ("curl -fsSL \\\n  --retry 4 a\n", True),
+                            ("git fetch --tags\n", False), ("A=b git -c d=e fetch --depth=1 f\n", False),
+                            ('for f in "${FILES[@]}"; do\n  curl -fsSL a\ndone\n', False),
+                            ("for i in $(seq 1 20); do\n  curl -fsSL a && break\ndone\n", True),
+                            ("RUN for a in 1 2 3; do \\\n  if git fetch --tags; then break; fi; \\\n  done; \\\n  true\n", True),
+                            ("for _attempt in 1 2 3 4 5; do curl -fsSL a && break; sleep 5; done\ncurl -fsSL b\n", None)):
+            with self.subTest(text=text):
+                self.assertEqual([row[1] for row in self._fetches(text)], [True, False] if again is None else [again])
+
     def test_the_script_fetches_every_file_and_records_the_sums_of_what_it_fetched(self):
-        fetch = 'curl -fsSL "${BASE}/${f}" -o "docker/${f}"'
+        fetch = 'curl -fsSL --max-time 30 --retry 4 --retry-delay 5 --retry-all-errors "${BASE}/${f}" -o "docker/${f}"'
         write = '( cd docker && "${sha256[@]}" -- "${FILES[@]}" ) > "docker/${SUMS}"'
         self.assertIn('for f in "${FILES[@]}"; do\n  ' + fetch + "\n", self.script)
         self.assertIn(write, self.script)
@@ -3204,7 +3313,7 @@ class HarnessBuildCheckTest(unittest.TestCase):
 
     CHECK = "sha256sum -c --strict HARNESS-SHA256SUMS"
     IMAGE_BIN = "/opt/pineforge/bin"
-    SUCCESS = "harness: the seventeen files match HARNESS-SHA256SUMS"
+    SUCCESS = "harness: the eighteen files match HARNESS-SHA256SUMS"
     SUMS = HarnessSyncTest.SUMS
     HARNESS = HarnessSyncTest.HARNESS
     TOOLS = ("bash", "grep", "ls", "sed", "sha256sum", "tr")  # bash runs the check; the rest are the check's own commands
@@ -3270,7 +3379,7 @@ class HarnessBuildCheckTest(unittest.TestCase):
         path.write_bytes("".join(f"{digest}  {name}\n" for digest, name in edit(entries)).encode("utf-8"))
 
     def _error(self, listed: list[str], present: list[str]) -> str:
-        """The line the check prints when the name lists are not the seventeen, for these two lists."""
+        """The line the check prints when the name lists are not the eighteen, for these two lists."""
         return (f"ERROR: HARNESS-SHA256SUMS lists [{' '.join(listed)}] and bin/ holds [{' '.join(present)}]; "
                 f"both must be exactly [{' '.join(self.HARNESS)}]")
 

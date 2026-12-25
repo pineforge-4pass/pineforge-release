@@ -64,7 +64,11 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           [ "$TAG" = "v${version}" ] || { echo "::error::tag ${TAG} != VERSION ${version}"; exit 1; }
-          git fetch --quiet --force --no-tags --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          for _attempt in 1 2 3; do
+            git fetch --quiet --force --no-tags --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}" && break
+            [ "$_attempt" != 3 ] || exit 1
+            sleep 5
+          done
           pin() { git for-each-ref --format='%(contents:body)' "refs/tags/${TAG}" | sed -n "s/^$1=//p" | head -1; }
           engine="$(pin engine)"; codegen="$(pin codegen)"; hpo="$(pin hpo)"
           python3 scripts/release_pair.py check --release="$version" --engine="$engine" \

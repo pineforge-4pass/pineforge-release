@@ -388,14 +388,11 @@ def _without_guard_policy(text: str) -> str:
 
 def _without_parity_carrier(text: str) -> str:
     """Remove only the exact carrier additions before checking the old pin."""
-    declaration = json.loads(
-        (REPO / "tests/fixtures/parity-bundle.json").read_text(encoding="utf-8"))
-    names = ["PARITY-MANIFEST.json",
-             *sorted(row["destination"] for row in declaration["files"])]
     # Match complete instructions: added commands must not disappear when the
     # historical runtime is normalized, even inside the parity section.
-    carrier = r'''# The parity carrier is separate from the engine harness. SUMS checks exactly
-# the descriptor and six reviewed payloads; it is excluded from its own list.
+    carrier = r'''# The parity carrier is separate from the engine harness. Its files are those of
+# the engine's own list: the descriptor names them, and the build argument binds
+# the descriptor's bytes. SUMS checks exactly the descriptor and these files.
 # Runtime inventory reads these files; no image entrypoint executes them.
 # This root RUN creates root-owned files without the stage's private metadata.
 RUN --mount=type=bind,source=.,target=/tmp/pineforge-context,ro \
@@ -423,16 +420,10 @@ RUN set -eu; \
       if [ -L /opt/pineforge/parity ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
       if [ ! -d /opt/pineforge/parity ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
       cd /opt/pineforge/parity; \
-      want="@NAMES@"; \
       for path in ./* ./.[!.]* ./..?*; do \
-        [ -e "$path" ] || [ -L "$path" ] || continue; \
         if [ -L "$path" ]; then echo "parity directory contains a symlink" >&2; exit 1; fi; \
-        case "${path#./}" in \
-          @FILES@) ;; \
-          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
-        esac; \
       done; \
-      for name in $want PARITY-SHA256SUMS; do \
+      for name in PARITY-MANIFEST.json PARITY-SHA256SUMS; do \
         if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
         if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
       done; \
@@ -440,14 +431,25 @@ RUN set -eu; \
       if [ "${actual%% *}" != "${descriptor_sha256}" ]; then \
         echo "parity descriptor hash differs from binding" >&2; exit 1; \
       fi; \
+      want="PARITY-MANIFEST.json $(python3 -I -S -c 'import json; print(*sorted(json.load(open("PARITY-MANIFEST.json"))["payload_sha256"]))')"; \
+      for path in ./* ./.[!.]* ./..?*; do \
+        [ -e "$path" ] || continue; \
+        name="${path#./}"; \
+        case "$name" in *[!A-Za-z0-9_.-]*) name=/ ;; esac; \
+        case " $want PARITY-SHA256SUMS " in \
+          *" $name "*) ;; \
+          *) echo "parity directory contains unexpected files" >&2; exit 1 ;; \
+        esac; \
+      done; \
+      for name in $want; do \
+        if [ ! -f "$name" ]; then echo "parity directory is missing required file" >&2; exit 1; fi; \
+        if [ ! -s "$name" ]; then echo "parity payload is empty" >&2; exit 1; fi; \
+      done; \
       listed="$(sed 's/^[0-9a-f]\{64\}  //' PARITY-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
-      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne @COUNT@ ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
+      if [ "$listed" != "$want" ] || [ "$(wc -l < PARITY-SHA256SUMS)" -ne "$(printf '%s\n' $want | wc -l)" ]; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
       if ! sha256sum -c --strict PARITY-SHA256SUMS; then echo "parity SUMS verification failed" >&2; exit 1; fi; \
-      echo "parity: seven files match PARITY-SHA256SUMS"; \
+      echo "parity: every file of the engine's list matches PARITY-SHA256SUMS"; \
     fi''' + "\n\n"
-    carrier = (carrier.replace("@NAMES@", " ".join(names))
-               .replace("@FILES@", "|".join(sorted([*names, "PARITY-SHA256SUMS"])))
-               .replace("@COUNT@", str(len(names))))
     for fragment in ("ARG PARITY_DESCRIPTOR_SHA256\n",
                      "ARG PARITY_CARRIER=0\n", carrier):
         if text.count(fragment) != 1:
@@ -498,9 +500,9 @@ def _restore_original_harness_manifest(text: str) -> str:
         ("COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run\n", ""),
         ("COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so "
          "/opt/pineforge/lib/libpineforge_window_plan.so\n", ""),
-        ("# The harness is the engine's runtime files for the pinned engine tag, all seventeen and nothing\n",
+        ("# The harness is the engine's runtime files for the pinned engine tag, all eighteen and nothing\n",
          "# The harness is the engine's runtime files for the pinned engine tag, all eight and nothing\n"),
-        ("# bind_compiled_inventory.py; Python helpers import modules from this directory.\n",
+        ("# bind_compiled_inventory.py; Python helpers take modules and one data file from this directory.\n",
          "# bind_compiled_inventory.py; run_json.py imports the other modules from its own directory.\n"),
         ("COPY docker/pf_bars.py                  /opt/pineforge/bin/pf_bars.py\n", ""),
         ("COPY docker/pf_sink.py                  /opt/pineforge/bin/pf_sink.py\n", ""),
@@ -510,13 +512,14 @@ def _restore_original_harness_manifest(text: str) -> str:
         ("COPY docker/pineforge_sink_finalize.py  /opt/pineforge/bin/pineforge_sink_finalize.py\n", ""),
         ("COPY docker/pineforge_sink_to_json.py   /opt/pineforge/bin/pineforge_sink_to_json.py\n", ""),
         ("COPY docker/quota_columns.py           /opt/pineforge/bin/quota_columns.py\n", ""),
+        ("COPY docker/run_failure_codes.json     /opt/pineforge/bin/run_failure_codes.json\n", ""),
         ("COPY docker/run_quota.py               /opt/pineforge/bin/run_quota.py\n", ""),
-        ("# must name exactly the seventeen files above, in sorted order. Only pineforge-run may sit beside them;\n",
+        ("# must name exactly the eighteen files above, in sorted order. Only pineforge-run may sit beside them;\n",
          "# must name exactly the eight files above, in this order, and nothing else may sit in bin/;\n"),
         ("grep -vx -e HARNESS-SHA256SUMS -e pineforge-run", "grep -v '^HARNESS-SHA256SUMS$'"),
-        ('    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \\\n',
+        ('    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_failure_codes.json run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \\\n',
          '    want="bind_compiled_inventory.py entrypoint.sh request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py selected_window_plan.py selected_window_report.py"; \\\n'),
-        ('    echo "harness: the seventeen files match HARNESS-SHA256SUMS"\n',
+        ('    echo "harness: the eighteen files match HARNESS-SHA256SUMS"\n',
          '    echo "harness: the eight files match HARNESS-SHA256SUMS"\n'),
     )
     for current, original in changes:
@@ -975,6 +978,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
                 ("pineforge_sink_finalize.py", "COPY docker/pineforge_sink_finalize.py  /opt/pineforge/bin/pineforge_sink_finalize.py\n"),
                 ("pineforge_sink_to_json.py", "COPY docker/pineforge_sink_to_json.py   /opt/pineforge/bin/pineforge_sink_to_json.py\n"),
                 ("quota_columns.py", "COPY docker/quota_columns.py           /opt/pineforge/bin/quota_columns.py\n"),
+                ("run_failure_codes.json", "COPY docker/run_failure_codes.json     /opt/pineforge/bin/run_failure_codes.json\n"),
                 ("run_quota.py", "COPY docker/run_quota.py               /opt/pineforge/bin/run_quota.py\n")):
             self.assertEqual(text.count(copy_line), 1)
             self.assertEqual(text.count(" " + name + " "), 1)
@@ -1425,21 +1429,21 @@ class DockerfileHarnessTest(unittest.TestCase):
     HARNESS = ("bind_compiled_inventory.py", "entrypoint.sh", "pf_bars.py", "pf_sink.py",
                "pineforge_report_deadlines.py", "pineforge_report_supervise.py", "pineforge_result_file.py",
                "pineforge_sink_finalize.py", "pineforge_sink_to_json.py", "quota_columns.py",
-               "request_feed_inventory.py", "run_execution_observer.py", "run_json.py",
-               "run_phase_transport.py", "run_quota.py",
+               "request_feed_inventory.py", "run_execution_observer.py", "run_failure_codes.json",
+               "run_json.py", "run_phase_transport.py", "run_quota.py",
                "selected_window_plan.py", "selected_window_report.py")
-    # The complete byte-check RUN is the contract, including all seventeen names
+    # The complete byte-check RUN is the contract, including all eighteen names
     # and the check for an extra bin/ file.
     CHECK = r'''RUN set -eu; \
     cd /opt/pineforge/bin; \
-    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
+    want="bind_compiled_inventory.py entrypoint.sh pf_bars.py pf_sink.py pineforge_report_deadlines.py pineforge_report_supervise.py pineforge_result_file.py pineforge_sink_finalize.py pineforge_sink_to_json.py quota_columns.py request_feed_inventory.py run_execution_observer.py run_failure_codes.json run_json.py run_phase_transport.py run_quota.py selected_window_plan.py selected_window_report.py"; \
     listed="$(sed 's/^[0-9a-f]\{64\}  //' HARNESS-SHA256SUMS | tr '\n' ' ' | sed 's/ $//')"; \
     present="$(LC_ALL=C ls -A | grep -vx -e HARNESS-SHA256SUMS -e pineforge-run | tr '\n' ' ' | sed 's/ $//')"; \
     if [ "$listed" != "$want" ] || [ "$present" != "$want" ]; then \
       echo "ERROR: HARNESS-SHA256SUMS lists [${listed}] and bin/ holds [${present}]; both must be exactly [${want}]" >&2; exit 1; \
     fi; \
     sha256sum -c --strict HARNESS-SHA256SUMS; \
-    echo "harness: the seventeen files match HARNESS-SHA256SUMS"'''
+    echo "harness: the eighteen files match HARNESS-SHA256SUMS"'''
 
     def test_harness_copy_list_and_full_build_check_are_unchanged(self):
         dockerfile = (REPO / "docker" / "Dockerfile").read_text(encoding="utf-8")

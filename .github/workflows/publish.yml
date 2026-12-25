@@ -69,7 +69,11 @@ jobs:
           if ! [[ "$TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+(-rc\.[0-9]+)?$ ]]; then
             echo '::error::expected an existing vX.Y.Z or vX.Y.Z-rc.N tag'; exit 1
           fi
-          git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main'
+          for _attempt in 1 2 3; do
+            git fetch --tags origin '+refs/heads/main:refs/remotes/origin/main' && break
+            [ "$_attempt" != 3 ] || exit 1
+            sleep 5
+          done
           if ! TAG_COMMIT="$(git rev-parse -q --verify "refs/tags/${TAG}^{commit}")"; then
             echo "::error::release tag ${TAG} does not exist or does not peel to a commit"; exit 1
           fi
@@ -187,7 +191,7 @@ jobs:
           # actions/checkout@v4 re-points refs/tags/<tag> at the COMMIT it peels to,
           # so cat-file would see 'commit' and we'd never read the annotated message.
           # Re-fetch tags (forced) to restore the annotated tag objects.
-          git fetch --force --tags origin >/dev/null 2>&1 || true
+          for _attempt in 1 2 3; do git fetch --force --tags origin >/dev/null 2>&1 && break; sleep 5; done
           facts="$(python3 scripts/release_pair.py info "$REF")"
           hpo_pairing="$(printf '%s\n' "$facts" | sed -n 's/^hpo_pairing=//p')"
           e=""; c=""; h=""
@@ -744,7 +748,9 @@ jobs:
 
   failure-report:
     needs: [tag-guard, prepare, arm64-cache, publish, notify-consumers]
-    if: ${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || contains(needs.*.result, 'failure')) }}
+    # A job that ran out of its time ends as 'cancelled', not as 'failure'. The finalizer isn't asked for that:
+    # it also ends so when a newer one takes its place in the line, and that one does its work.
+    if: ${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || contains(needs.*.result, 'failure') || needs.prepare.result == 'cancelled' || needs.arm64-cache.result == 'cancelled' || needs.publish.result == 'cancelled') }}
     # pineforge-release runs on GitHub-hosted runners; standing exception for this repository
     runs-on: ubuntu-latest
     env:
