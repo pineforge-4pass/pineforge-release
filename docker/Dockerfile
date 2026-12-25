@@ -96,8 +96,12 @@ RUN --mount=type=secret,id=github_token set -eu; \
     if [ -s /run/secrets/github_token ]; then \
       header="Authorization: Basic $(printf 'x-access-token:%s' "$(cat /run/secrets/github_token)" | base64 -w0)"; \
     fi; \
-    GIT_AUTH_HEADER="$header" git --config-env=http.extraHeader=GIT_AUTH_HEADER fetch --depth=1 --no-tags \
-      https://github.com/pineforge-4pass/pineforge-engine.git "$ref"; \
+    for attempt in 1 2 3; do \
+      if GIT_AUTH_HEADER="$header" git --config-env=http.extraHeader=GIT_AUTH_HEADER fetch --depth=1 --no-tags \
+        https://github.com/pineforge-4pass/pineforge-engine.git "$ref"; then break; fi; \
+      [ "$attempt" != 3 ] || exit 1; \
+      sleep 5; \
+    done; \
     git checkout -q --detach FETCH_HEAD; \
     test "$(cat VERSION)" = "${ENGINE_VERSION}"
 

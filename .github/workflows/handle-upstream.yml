@@ -155,7 +155,7 @@ jobs:
         id: pins
         run: |
           set -euo pipefail
-          git fetch --tags --quiet
+          for _attempt in 1 2 3; do git fetch --tags --quiet && break; [ "$_attempt" != 3 ] || exit 1; sleep 5; done
           LATEST="$(git tag -l 'v*' | python3 scripts/release_pair.py latest-tag)"
           msg() { [ -n "$LATEST" ] && git for-each-ref --format='%(contents:body)' "refs/tags/$LATEST" | sed -n "s/^$1=//p" | head -1 || true; }
           # bootstrap: pre-redesign tags still carry the committed ARG pin.
@@ -364,7 +364,7 @@ jobs:
           RETAG:   ${{ steps.decide.outputs.retag }}
         run: |
           set -euo pipefail
-          git fetch --tags --quiet
+          for _attempt in 1 2 3; do git fetch --tags --quiet && break; [ "$_attempt" != 3 ] || exit 1; sleep 5; done
           components="engine ${E} + codegen ${C}${H:+ + hpo ${H}}"
           tag_message() {
             printf 'pineforge-release v%s\n\nengine=%s\ncodegen=%s\n' "$1" "$E" "$C"
