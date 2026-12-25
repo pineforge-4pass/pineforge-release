@@ -107,6 +107,7 @@ RUN --mount=type=secret,id=github_token set -eu; \
 
 # FILE takes the version from VERSION; the project include supplies the clean
 # checkout's short commit ID before the engine generates its version header.
+# The market profiles go to share/pineforge; an engine without any leaves that folder empty.
 RUN set -eu; \
     short_sha="$(git rev-parse --short=7 HEAD)"; \
     printf 'set(PINEFORGE_VERSION_GIT_SHA "%s")\nset(PINEFORGE_VERSION_DIRTY OFF)\n' \
@@ -122,7 +123,8 @@ RUN set -eu; \
       -DCMAKE_INSTALL_LIBDIR=lib \
       -DCMAKE_INSTALL_PREFIX=/opt/pineforge \
       -DPINEFORGE_BUILD_BATCH_RUNNER=ON; \
-    cmake --build /build --target pineforge-run-image --parallel 4
+    cmake --build /build --target pineforge-run-image --parallel 4; \
+    mkdir -p /opt/pineforge/share/pineforge
 
 # --- Runtime: toolchain + engine lib + runner + codegen + harness -------------
 FROM debian:trixie-slim AS release
@@ -172,6 +174,7 @@ COPY --from=engine  /opt/pineforge/include   /opt/pineforge/include
 COPY --from=engine  /opt/pineforge/licenses  /opt/pineforge/licenses
 COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run
 COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so /opt/pineforge/lib/libpineforge_window_plan.so
+COPY --from=engine-run /opt/pineforge/share/pineforge /opt/pineforge/share/pineforge
 COPY --from=codegen /opt/codegen             /opt/pineforge/pycodegen
 # The harness is the engine's runtime files for the pinned engine tag, all eighteen and nothing
 # else: scripts/sync-harness.sh writes them into docker/ and records their sha256 in

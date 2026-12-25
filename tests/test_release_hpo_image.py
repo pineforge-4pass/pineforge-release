@@ -500,6 +500,7 @@ def _restore_original_harness_manifest(text: str) -> str:
         ("COPY --from=engine-run /opt/pineforge/bin/pineforge-run /opt/pineforge/bin/pineforge-run\n", ""),
         ("COPY --from=engine-run /opt/pineforge/lib/libpineforge_window_plan.so "
          "/opt/pineforge/lib/libpineforge_window_plan.so\n", ""),
+        ("COPY --from=engine-run /opt/pineforge/share/pineforge /opt/pineforge/share/pineforge\n", ""),
         ("# The harness is the engine's runtime files for the pinned engine tag, all eighteen and nothing\n",
          "# The harness is the engine's runtime files for the pinned engine tag, all eight and nothing\n"),
         ("# bind_compiled_inventory.py; Python helpers take modules and one data file from this directory.\n",
