@@ -22,7 +22,7 @@ import tempfile
 import unittest
 import urllib.error
 import zipfile
-from contextlib import redirect_stderr
+from contextlib import redirect_stderr, redirect_stdout
 from itertools import permutations
 from pathlib import Path
 from unittest.mock import call, patch
@@ -42,22 +42,25 @@ from facts_validate import InputError  # noqa: E402
 from facts_other_markets import aggregate_facts, legacy_facts  # noqa: E402
 
 
-def fixture_manifest(v="1.6.0"):
+def fixture_manifest(v="1.6.0", hpo=None):
+    """The manifest of pair v; with hpo, of the later release that hpo and the image make on that pair."""
     obj = contract.decode((ROOT / "tests/fixtures/release-manifest.json").read_bytes())
-    obj["release_version"] = v
-    if v != "1.6.0":
-        obj["hub_commit"] = hashlib.sha1(v.encode()).hexdigest()
-    obj["prerelease"] = pair.parse(v).prerelease
+    release = hpo or v
+    obj["release_version"] = release
+    if release != "1.6.0":
+        obj["hub_commit"] = hashlib.sha1(release.encode()).hexdigest()
+    obj["prerelease"] = pair.parse(release).prerelease
     for role, pin in obj["versions"].items():
-        pin["version"] = v
+        own = release if role == "hpo" else v
+        pin["version"] = own
         if "tag" in pin:
-            pin["tag"] = "v" + (pair.parse(v).pep440 if role == "hpo" else v)
+            pin["tag"] = "v" + (pair.parse(own).pep440 if role == "hpo" else own)
         for key in ("pypi_version", "package_version"):
             if key in pin:
-                pin[key] = pair.parse(v).pep440
+                pin[key] = pair.parse(own).pep440
         if "npm_version" in pin:
-            pin["npm_version"] = v
-    if not pair.hpo_pairing(pair.parse(v)):
+            pin["npm_version"] = own
+    if not pair.hpo_pairing(pair.parse(release)):
         obj["versions"]["hpo"] = None
     obj["facts"]["release_key"] = v
     return obj
@@ -66,7 +69,7 @@ def fixture_manifest(v="1.6.0"):
 def facts_for(manifest):
     facts = contract.decode((ROOT / "tests/fixtures/repo-descriptions-facts.json").read_bytes())
     entry = copy.deepcopy(facts["releases"][next(iter(facts["releases"]))])
-    key = manifest["release_version"]
+    key = manifest["versions"]["engine"]["version"]
     entry["source"] = f"https://github.com/pineforge-4pass/pineforge-engine/blob/v{key}/README.md#validation-scoreboard"
     for role in ("engine", "codegen"):
         entry["scoreboard"][role + "Commit"] = manifest["versions"][role]["commit"]
@@ -1667,17 +1670,27 @@ def archive(files):
 
 
 class ProducerFixture:
-    """Exact endpoint fixtures; an unknown call is an error, never a synthetic 404."""
-    def __init__(self, v="1.6.0"):
+    """Exact endpoint fixtures; an unknown call is an error, never a synthetic 404.
+
+    The engine and codegen carry v. Hpo carries it, too, or its own later version;
+    its gitlinks name the engine and codegen commits either way.
+    """
+    file = artifacts.Client.file  # the real reader, on this fixture's api()
+
+    def __init__(self, v="1.6.0", hpo=None):
         self.api_data, self.downloads = {}, {}
         self.v = pair.parse(v)
+        self.hpo_v = pair.parse(hpo or v)
         self.commits = {role: char * 40 for role, char in (("engine", "a"), ("codegen", "b"), ("hpo", "c"))}
         self.releases = {}
         for role, repo in artifacts.PRODUCERS.items():
-            tag = "v" + (self.v.pep440 if role == "hpo" else str(self.v))
-            obj = {"tag_name": tag, "draft": False, "prerelease": self.v.prerelease, "assets": []}
+            own = self.hpo_v if role == "hpo" else self.v
+            tag = "v" + (own.pep440 if role == "hpo" else str(own))
+            obj = {"tag_name": tag, "draft": False, "prerelease": own.prerelease, "assets": []}
             self.api_data[f"repos/{repo}/releases/tags/{tag}"] = obj
             self.releases[role] = obj
+            if role != "hpo":
+                self.name_version(role, str(own))
         triples = ("linux-x86_64", "linux-aarch64")
         if pair.Version(self.v.major, self.v.minor, self.v.patch) < pair.parse("1.8.0"):
             triples += ("macos-universal",)
@@ -1711,20 +1724,37 @@ class ProducerFixture:
         self.tree("hpo", hpo_sources)
         native = {"CMakeLists.txt": b"project(fixture)\n", "src/main.cpp": b"int main() {return 0;}\n"}
         tree_key = f"repos/{artifacts.PRODUCERS['hpo']}/git/trees/{self.commits['hpo']}?recursive=1"
+        self.api_data[tree_key]["tree"].extend(
+            {"type": "commit", "mode": "160000", "path": path, "sha": self.commits[role]}
+            for role, path in (("engine", "external/pineforge-engine"), ("codegen", "external/pineforge-codegen-oss")))
         self.api_data[tree_key]["tree"].extend({"type": "blob", "path": name, "sha": artifacts.git_blob(raw)} for name, raw in native.items())
         wheel = io.BytesIO()
         with zipfile.ZipFile(wheel, "w") as zipf:
-            zipf.writestr(f"pineforge_hpo-{self.v.pep440}.dist-info/METADATA", f"Name: pineforge-hpo\nVersion: {self.v.pep440}\n\n")
+            zipf.writestr(f"pineforge_hpo-{self.hpo_v.pep440}.dist-info/METADATA",
+                          f"Name: pineforge-hpo\nVersion: {self.hpo_v.pep440}\n\n")
             for name, raw in hpo_sources.items():
                 zipf.writestr(name, raw)
             for name in ("hpo_failure_codes.json", "hpo_failure_codes_diff.json"):
                 zipf.writestr("pineforge_hpo/" + name, b'{"fixture":true}\n')
                 self.add_asset("hpo", name, b'{"fixture":true}\n')
-        self.add_asset("hpo", f"pineforge_hpo-{self.v.pep440}-py3-none-any.whl", wheel.getvalue())
+        self.add_asset("hpo", f"pineforge_hpo-{self.hpo_v.pep440}-py3-none-any.whl", wheel.getvalue())
         hpo_sdist = {"fixture/" + name: raw for name, raw in hpo_sources.items()}
         hpo_sdist.update({"fixture/" + name: raw for name, raw in native.items()})
-        hpo_sdist["fixture/PKG-INFO"] = f"Name: pineforge-hpo\nVersion: {self.v.pep440}\n\n".encode()
-        self.add_asset("hpo", f"pineforge_hpo-{self.v.pep440}.tar.gz", archive(hpo_sdist))
+        hpo_sdist["fixture/PKG-INFO"] = f"Name: pineforge-hpo\nVersion: {self.hpo_v.pep440}\n\n".encode()
+        self.add_asset("hpo", f"pineforge_hpo-{self.hpo_v.pep440}.tar.gz", archive(hpo_sdist))
+
+    def name_version(self, role, text, commit=None):
+        """The VERSION file of an engine or codegen commit, as the contents API gives it."""
+        raw = (text + "\n").encode()
+        self.api_data[f"repos/{artifacts.PRODUCERS[role]}/contents/VERSION?ref={commit or self.commits[role]}"] = {
+            "type": "file", "path": "VERSION", "encoding": "base64",
+            "content": base64.b64encode(raw).decode(), "sha": artifacts.git_blob(raw)}
+
+    def link(self, role, commit):
+        """Point one of hpo's gitlinks at another commit."""
+        path = artifacts.HPO_LINKS[role]
+        tree = self.api_data[f"repos/{artifacts.PRODUCERS['hpo']}/git/trees/{self.commits['hpo']}?recursive=1"]["tree"]
+        next(row for row in tree if row["path"] == path)["sha"] = commit
 
     def tree(self, role, sources):
         prefix = "python/" if role == "hpo" else ""
@@ -2054,8 +2084,139 @@ class ProducerTests(unittest.TestCase):
                         artifacts.producer(client, "hpo", "1.6.1-rc.1")
 
 
+class HpoPairSourceTests(unittest.TestCase):
+    """Which pair an hpo release goes with: the two gitlinks of its own tagged source."""
+
+    def refused(self, client, *parts):
+        with self.assertRaises(artifacts.PairRefused) as caught:
+            artifacts.hpo_pair(client, str(client.hpo_v))
+        for part in parts:
+            self.assertIn(part, str(caught.exception))
+
+    def test_a_full_release_names_its_own_version_before_and_after_its_partners_are_out(self):
+        for version in ("1.6.0-rc.1", "2.0.0"):
+            for released in (True, False):
+                with self.subTest(version=version, released=released):
+                    client = ProducerFixture(version)
+                    if not released:
+                        for role in ("engine", "codegen"):
+                            client.api_data.pop(f"repos/{artifacts.PRODUCERS[role]}/releases/tags/v{version}")
+                    self.assertEqual(str(artifacts.hpo_pair(client, version)), version)
+
+    def test_a_later_patch_names_the_released_pair_it_was_built_with(self):
+        for spelling in ("2.0.1", "v2.0.1"):
+            self.assertEqual(str(artifacts.hpo_pair(ProducerFixture("2.0.0", hpo="2.0.1"), spelling)), "2.0.0")
+
+    def test_a_commit_that_is_no_tag_of_that_pair_is_refused_naming_both(self):
+        for role in ("engine", "codegen"):
+            with self.subTest(role=role):
+                client = ProducerFixture("2.0.0", hpo="2.0.1")
+                client.link(role, "d" * 40)  # for example its main, one commit behind the tag
+                client.name_version(role, "2.0.0", "d" * 40)
+                self.refused(client, "hpo 2.0.1", f"{role} 2.0.0", "d" * 40, client.commits[role])
+
+    def test_a_pair_that_is_not_released_or_not_one_pair_is_refused(self):
+        client = ProducerFixture("2.0.0", hpo="2.0.1")
+        with patch.object(client, "tag_commit", side_effect=[client.commits["hpo"], contract.Pending("no tag")]):
+            self.refused(client, "engine 2.0.0", "not released")
+        client = ProducerFixture("2.0.0", hpo="2.0.1")
+        client.name_version("codegen", "1.16.0")
+        self.refused(client, "engine 2.0.0", "codegen 1.16.0", *(client.commits[role] for role in ("engine", "codegen")))
+
+    def test_a_version_that_the_rule_does_not_allow_on_that_pair_is_refused(self):
+        for hpo in ("2.1.0", "3.0.0", "1.16.1", "2.0.1-rc.1"):
+            with self.subTest(hpo=hpo):
+                self.refused(ProducerFixture("2.0.0", hpo=hpo), "engine 2.0.0", f"hpo {hpo}", "break the pairing rule")
+
+    def test_a_source_without_the_two_links_is_refused(self):
+        for path in artifacts.HPO_LINKS.values():
+            with self.subTest(path=path):
+                client = ProducerFixture("2.0.0", hpo="2.0.1")
+                tree = client.api_data[f"repos/{artifacts.PRODUCERS['hpo']}/git/trees/{client.commits['hpo']}?recursive=1"]
+                tree["tree"] = [row for row in tree["tree"] if row["path"] != path]
+                with self.assertRaises(contract.Invalid):
+                    artifacts.hpo_pair(client, "2.0.1")
+
+    def test_the_command_prints_the_pair_or_the_whole_refusal(self):
+        def run(client):
+            out, err = io.StringIO(), io.StringIO()
+            with patch.object(sys, "argv", ["release_pipeline.py", "hpo-pair", str(client.hpo_v)]), \
+                    patch.object(pipeline, "Client", return_value=client), redirect_stdout(out), redirect_stderr(err):
+                return pipeline.main(), out.getvalue(), err.getvalue()
+
+        self.assertEqual(run(ProducerFixture("2.0.0", hpo="2.0.1")), (0, "hpo_pair=2.0.0\n", ""))
+        client = ProducerFixture("2.0.0", hpo="2.0.1")
+        client.link("engine", "d" * 40)
+        client.name_version("engine", "2.0.0", "d" * 40)
+        self.assertEqual(run(client), (1, "", f"::error::hpo 2.0.1 names engine 2.0.0 at {'d' * 40}, "
+                                              f"but its tag v2.0.0 is {client.commits['engine']}\n"))
+
+    def test_the_build_binds_an_hpo_release_only_to_the_pair_its_source_names(self):
+        from test_parity_source_proof import TaggedEngineFixture, write_bundle
+
+        with tempfile.TemporaryDirectory() as temporary:
+            root = Path(temporary) / "parity"
+            client = TaggedEngineFixture("2.0.0", hpo="2.0.1")
+            write_bundle(root, descriptor_commit=client.source_commit)
+            with patch.object(artifacts, "PARITY_BUNDLE_ROOT", root):
+                bound = pipeline.bindings(client, "2.0.1", "2.0.0", "2.0.0", "2.0.1", "d" * 40)
+                self.assertEqual(bound["release_version"], "2.0.1")
+                self.assertEqual({role: pin["version"] for role, pin in bound["versions"].items()},
+                                 {"engine": "2.0.0", "codegen": "2.0.0", "hpo": "2.0.1"})
+                self.assertEqual(bound["versions"]["engine"]["commit"], client.commits["engine"])
+                with patch.object(artifacts, "hpo_pair", return_value=pair.parse("2.0.1")), \
+                        self.assertRaisesRegex(contract.Invalid, "^hpo release names another pair$"):
+                    pipeline.bindings(client, "2.0.1", "2.0.0", "2.0.0", "2.0.1", "d" * 40)
+
+
+class LaterHpoFinalizerTests(unittest.TestCase):
+    """Release 2.0.1 = engine 2.0.0 + codegen 2.0.0 + hpo 2.0.1, beside the image of 2.0.0."""
+
+    def case(self):
+        from test_release_parity_wire import finalization_case, release_case
+
+        manifest, built = release_case("2.0.0", "2.0.1")
+        client, store, registry, row = finalization_case(manifest, built)
+        # The names of the release before, all on its image.
+        before = "sha256:" + "1" * 64
+        registry.tags = {name: before for name in ("2.0.0", "engine2.0.0-codegen2.0.0", "sha-0123456", "latest", "2.0")}
+        return manifest, client, store, registry, row, before
+
+    def test_the_new_image_gets_its_own_fixed_names_and_only_the_two_moving_ones_go_on(self):
+        from test_release_parity_wire import finish
+
+        manifest, client, store, registry, row, before = self.case()
+        event = finish(client, store, registry, row, manifest)
+        new = manifest["image"]["digest"]
+        self.assertEqual(event["release_version"], "2.0.1")
+        self.assertEqual(registry.tags, {
+            "2.0.0": before, "engine2.0.0-codegen2.0.0": before, "sha-0123456": before,
+            "2.0.1": new, "engine2.0.0-codegen2.0.0-hpo2.0.1": new, "sha-" + manifest["hub_commit"][:7]: new,
+            "latest": new, "2.0": new})
+        self.assertFalse(row["draft"])
+        # A replay moves nothing.
+        operations = list(registry.tags.items())
+        self.assertEqual(finish(client, store, registry, row, manifest), event)
+        self.assertEqual(list(registry.tags.items()), operations)
+
+    def test_the_facts_are_the_pairs_and_nothing_else_will_do(self):
+        manifest, client, *_ = self.case()
+        self.assertEqual(set(facts_for(manifest)["releases"]) - set(facts_for(fixture_manifest("1.6.0"))["releases"]), {"2.0.0"})
+        raw = contract.canonical(client.facts)
+        self.assertEqual(contract.bind_facts(raw, "e" * 40, "2.0.1", manifest["versions"])["release_key"], "2.0.0")
+        self.assertEqual(contract.validate(manifest)["facts"]["release_key"], "2.0.0")
+        manifest["facts"]["release_key"] = "2.0.1"
+        with self.assertRaisesRegex(contract.Invalid, "^unexpected facts identity$"):
+            contract.validate(manifest)
+        missing = copy.deepcopy(client.facts)
+        missing["releases"]["2.0.1"] = missing["releases"].pop("2.0.0")
+        missing["releases"]["2.0.1"]["source"] = missing["releases"]["2.0.1"]["source"].replace("v2.0.0", "v2.0.1")
+        with self.assertRaisesRegex(contract.Pending, "^measured immutable release facts unavailable$"):
+            contract.bind_facts(contract.canonical(missing), "e" * 40, "2.0.1", manifest["versions"])
+
+
 class ReconciliationTests(unittest.TestCase):
-    def client(self, v="1.6.0"):
+    def client(self, v="1.6.0", hpo=None):
         from parity_bundle import PARITY_CAPABILITY_FROM
         from test_parity_source_proof import TaggedEngineFixture
 
@@ -2063,7 +2224,7 @@ class ReconciliationTests(unittest.TestCase):
 
         class Client(fixture):
             def __init__(self):
-                super().__init__(v)
+                super().__init__(v, hpo)
                 self.dispatched = []
                 self.hub_tag = False
                 self.hub_ref = {"type": "tag", "sha": "a" * 40}
@@ -2195,6 +2356,41 @@ class ReconciliationTests(unittest.TestCase):
                 pipeline.reconcile(client, store)
         self.assertEqual(client.dispatched, [])
         self.assertEqual(client.issue_writes, [])
+
+    def test_a_later_hpo_is_replayed_alone_and_asks_only_for_the_engine_it_names(self):
+        def look(client, store):
+            with patch.object(pipeline.Path, "read_text", return_value="2.0.0\n"), \
+                    patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}), \
+                    patch.object(pipeline, "report_issue") as alert:
+                pipeline.reconcile(client, store)
+            return alert
+
+        # Hpo 2.0.1 is out, the hub has not tagged it yet: there is no engine 2.0.1 to miss.
+        client = self.client("2.0.0", hpo="2.0.1")
+        look(client, None).assert_not_called()
+        self.assertEqual(client.dispatched, [{"event_type": "hpo-release", "client_payload": {
+            "version": "2.0.1", "prerelease": False, "run_id": 42}}])
+        # Once the hub has its candidate, nothing is sent any more.
+        client = self.client("2.0.0", hpo="2.0.1")
+        client.hub_tag = True
+        look(client, MemoryStore(fixture_manifest("2.0.0", "2.0.1"))).assert_not_called()
+        self.assertEqual(client.dispatched, [])
+
+    def test_a_later_hpo_with_a_bad_pair_or_a_bad_engine_is_not_replayed(self):
+        for problem, key in (("link", "producer-hpo-2.0.1"), ("engine", "producer-engine-2.0.0")):
+            client = self.client("2.0.0", hpo="2.0.1")
+            if problem == "link":
+                client.link("engine", "d" * 40)
+                client.name_version("engine", "2.0.0", "d" * 40)
+            else:
+                damage_engine_prerequisite(client, "missing_archive")
+            with self.subTest(problem=problem), patch.object(pipeline.Path, "read_text", return_value="2.0.0\n"), \
+                    patch.dict(os.environ, {"GITHUB_RUN_ID": "42"}), \
+                    patch.object(pipeline, "report_issue") as alert:
+                with self.assertRaisesRegex(contract.Invalid, "^producer reconciliation failed$"):
+                    pipeline.reconcile(client, None)
+                self.assertEqual([call.args[1] for call in alert.call_args_list], [key])
+            self.assertEqual(client.dispatched, [])
 
     def tagged_reconcile(self, client, store, registry):
         with patch.object(pipeline.Path, "read_text", return_value="1.5.9\n"), \
@@ -2901,7 +3097,7 @@ class OtherMarketsBindingTests(unittest.TestCase):
             with self.subTest(shape=factory.__name__):
                 facts = factory()
                 score = facts["releases"]["1.0.1"]["scoreboard"]
-                versions = {role: {"commit": score[role + "Commit"]} for role in ("engine", "codegen")}
+                versions = {role: {"version": "1.0.1", "commit":score[role + "Commit"]} for role in ("engine", "codegen")}
                 raw = contract.canonical(facts)
                 expected = {"commit": "e" * 40, "path": "facts/facts.json",
                             "sha256": hashlib.sha256(raw).hexdigest(), "release_key": "1.0.1"}
@@ -2919,7 +3115,7 @@ class OtherMarketsBindingTests(unittest.TestCase):
     def test_binding_refuses_identity_payload_and_inconsistent_aggregate_before_binding(self):
         facts = aggregate_facts()
         release = facts["releases"]["1.0.1"]["scoreboard"]
-        versions = {role: {"commit": release[role + "Commit"]} for role in ("engine", "codegen")}
+        versions = {role: {"version": "1.0.1", "commit":release[role + "Commit"]} for role in ("engine", "codegen")}
         original = contract.canonical(facts)
         manifest = {"prerelease": False, "facts": {
             "release_key": "1.0.1", "sha256": hashlib.sha256(original).hexdigest()}}
@@ -2943,7 +3139,7 @@ class OtherMarketsBindingTests(unittest.TestCase):
     def test_binding_keeps_source_commit_and_release_entry_guards(self):
         facts = aggregate_facts()
         raw = contract.canonical(facts)
-        versions = {role: {"commit": "f" * 40} for role in ("engine", "codegen")}
+        versions = {role: {"version": "1.0.1", "commit":"f" * 40} for role in ("engine", "codegen")}
         with self.assertRaisesRegex(contract.Invalid, "^release facts source commit differs$"):
             contract.bind_facts(raw, "e" * 40, "1.0.1", versions)
         manifest = {"prerelease": False, "facts": {

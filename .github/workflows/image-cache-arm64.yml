@@ -2,15 +2,22 @@ name: image-cache-arm64
 
 # Build the arm64 half of the release image on a real arm64 machine, into the
 # build cache that publish.yml reads. publish.yml makes both halves on one
-# x86-64 machine, so its arm64 half compiles under emulation, many times slower.
-# This job builds the same target of the same tag with the same arguments and
-# writes the cache scope of publish.yml's step "Inspect hpo arm64". It logs in
-# nowhere, pushes no image, writes no release and moves no name. publish.yml
-# still makes the image itself and runs every one of its checks on it.
-# Start it by hand on main, ahead of publish.yml: a publication that already
-# builds its arm64 half has read the cache before and does not see the new one.
+# x86-64 machine, so its arm64 half would compile under emulation, many times
+# slower. It calls this workflow first and waits for it. This job builds the
+# same target of the same tag with the same arguments and writes the cache scope
+# of publish.yml's step "Inspect hpo arm64". It logs in nowhere, pushes no
+# image, writes no release and moves no name. publish.yml still makes the image
+# itself and runs every one of its checks on it.
+# Started by hand on main it fills the same cache for an existing tag and
+# publishes nothing.
 
 on:
+  workflow_call:
+    inputs:
+      tag:
+        description: The existing v* tag whose arm64 half goes into the cache
+        required: true
+        type: string
   workflow_dispatch:
     inputs:
       tag:
@@ -47,8 +54,9 @@ jobs:
           ref: refs/tags/${{ inputs.tag }}
           persist-credentials: false
 
-      # From 1.16.0 on engine, codegen and hpo carry the release's own version.
-      - name: Pairing rule
+      # The pins come from the annotated tag's message, as in publish.yml. The
+      # checkout above leaves the tag on its commit, so fetch the tag itself.
+      - name: Read pins and check the pairing rule
         id: pair
         env:
           TAG: ${{ inputs.tag }}
@@ -56,10 +64,15 @@ jobs:
           set -euo pipefail
           version="$(tr -d '[:space:]' < VERSION)"
           [ "$TAG" = "v${version}" ] || { echo "::error::tag ${TAG} != VERSION ${version}"; exit 1; }
-          python3 scripts/release_pair.py check --release="$version" --engine="$version" \
-            --codegen="$version" --hpo="$version" | tee -a "$GITHUB_OUTPUT"
+          git fetch --quiet --force --no-tags --depth=1 origin "refs/tags/${TAG}:refs/tags/${TAG}"
+          pin() { git for-each-ref --format='%(contents:body)' "refs/tags/${TAG}" | sed -n "s/^$1=//p" | head -1; }
+          engine="$(pin engine)"; codegen="$(pin codegen)"; hpo="$(pin hpo)"
+          python3 scripts/release_pair.py check --release="$version" --engine="$engine" \
+            --codegen="$codegen" --hpo="$hpo" | tee -a "$GITHUB_OUTPUT"
           {
             echo "version=$version"
+            echo "engine=$engine"
+            echo "codegen=$codegen"
             echo "commit=$(git rev-parse HEAD)"
             echo "guard_policy_sets=$(cat docker/GUARD-POLICY-SETS.pin)"
           } >> "$GITHUB_OUTPUT"
@@ -69,7 +82,7 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ inputs.tag }}
-          E: ${{ steps.pair.outputs.version }}
+          E: ${{ steps.pair.outputs.engine }}
         run: |
           python3 - <<'PYPARITY'
           import os, sys
@@ -87,11 +100,14 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           V: ${{ steps.pair.outputs.version }}
+          E: ${{ steps.pair.outputs.engine }}
+          C: ${{ steps.pair.outputs.codegen }}
+          H: ${{ steps.pair.outputs.hpo }}
           HUB_COMMIT: ${{ steps.pair.outputs.commit }}
         run: |
           set -euo pipefail
           python3 scripts/release_pipeline.py bindings --release-version="$V" \
-            --engine="$V" --codegen="$V" --hpo="$V" --hub-commit="$HUB_COMMIT" \
+            --engine="$E" --codegen="$C" --hpo="$H" --hub-commit="$HUB_COMMIT" \
             --output "$RUNNER_TEMP/release-bindings.json"
           python3 - <<'PYBIND' >> "$GITHUB_OUTPUT"
           import os, sys
@@ -137,8 +153,8 @@ jobs:
           platforms: linux/arm64
           outputs: type=cacheonly
           build-args: |
-            ENGINE_VERSION=${{ steps.pair.outputs.version }}
-            CODEGEN_VERSION=${{ steps.pair.outputs.version }}
+            ENGINE_VERSION=${{ steps.pair.outputs.engine }}
+            CODEGEN_VERSION=${{ steps.pair.outputs.codegen }}
             GUARD_POLICY_SETS_SHA256=${{ steps.pair.outputs.guard_policy_sets }}
             PARITY_DESCRIPTOR_SHA256=${{ steps.binding.outputs.parity_descriptor_sha256 }}
             ${{ steps.binding.outputs.parity_carrier }}

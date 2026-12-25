@@ -427,8 +427,17 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
     FINALIZE_IF = (
         "${{ !cancelled() && needs.tag-guard.result == 'success' && "
         "needs.prepare.result == 'success' && "
+        "(needs.arm64-cache.result == 'success' || needs.arm64-cache.result == 'skipped') && "
         "(needs.publish.result == 'success' || needs.publish.result == 'skipped') }}"
     )
+    # The arm64 half compiles on an arm64 machine before `publish` begins, for a new image only.
+    ARM64_CACHE_JOB = {
+        "needs": ["tag-guard", "prepare"],
+        "if": "needs.prepare.outputs.exists == 'false'",
+        "uses": "./.github/workflows/image-cache-arm64.yml",
+        "with": {"tag": "${{ needs.prepare.outputs.tag }}"},
+        "permissions": {"contents": "read"},
+    }
     OPERATOR_COMMAND = "gh workflow run publish.yml --repo pineforge-4pass/pineforge-release --ref main -f tag="
     TAG_OUTPUTS = "${{ steps.bump.outputs.tag || steps.republish.outputs.tag }}"
     PUBLICATION_IF = "steps.publish-policy.outputs.allowed == 'true'"
@@ -541,9 +550,10 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
                     "WORKFLOW_ON_MAIN": "${{ github.ref == 'refs/heads/main' }}"},
             "run": self.VALIDATE_RUN,
         }, "validate before any tagged checkout, secret, or repository code")
+        self.assertEqual(jobs.get("arm64-cache"), self.ARM64_CACHE_JOB)
         for identity, job in jobs.items():
             # pineforge-release runs on GitHub-hosted runners; standing exception for this repository
-            if identity != "notify-consumers":
+            if identity not in ("arm64-cache", "notify-consumers"):
                 self.assertEqual(job.get("runs-on"), "ubuntu-latest", identity)
             if identity != "tag-guard":
                 needs = job.get("needs") or []
@@ -553,7 +563,7 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
         self.assertEqual(prepare.get("if"), "github.ref == 'refs/heads/main'")
         self.assertEqual((prepare.get("outputs") or {}).get("tag"), "${{ needs.tag-guard.outputs.tag }}")
         steps = prepare.get("steps", [])
-        self.assertEqual(jobs["publish"].get("needs"), ["tag-guard", "prepare"])
+        self.assertEqual(jobs["publish"].get("needs"), ["tag-guard", "prepare", "arm64-cache"])
         self.assertEqual(jobs["publish"].get("if"), "needs.prepare.outputs.exists == 'false'")
         self.assertEqual((jobs["publish"].get("env") or {}).get("RELEASE_TAG"), "${{ needs.prepare.outputs.tag }}")
         for identity in ("prepare", "publish"):
@@ -616,11 +626,12 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
                           named.get(name, {}).get("with", {}).get("build-args", ""), name)
             self.assertIn("RELEASE_GIT_SHA=${{ needs.tag-guard.outputs.sha }}\n",
                           named.get(name, {}).get("with", {}).get("build-args", ""), name)
-        self.assertEqual(jobs["notify-consumers"].get("needs"), ["tag-guard", "prepare", "publish"])
+        self.assertEqual(jobs["notify-consumers"].get("needs"), ["tag-guard", "prepare", "arm64-cache", "publish"])
         self.assertEqual(jobs["notify-consumers"].get("if"), self.FINALIZE_IF)
         self.assertEqual(jobs["notify-consumers"].get("with", {}).get("tag"), "${{ needs.prepare.outputs.tag }}")
         failure = jobs["failure-report"]
-        self.assertEqual(failure.get("needs"), ["tag-guard", "prepare", "publish", "notify-consumers"])
+        self.assertEqual(failure.get("needs"),
+                         ["tag-guard", "prepare", "arm64-cache", "publish", "notify-consumers"])
         self.assertEqual(failure.get("if"), self.FAILURE_IF)
         failure_steps = failure.get("steps") or []
         self.assertEqual(len(failure_steps), 4)
@@ -681,7 +692,8 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
         self.assertEqual([row.get("name") for row in steps], [
             "Mint org App token", "Checkout main (App token bypasses the ruleset)",
             "Validate payload", "Validate producer event JSON types",
-            "Verify the dispatched producer artifacts", "Configure git identity",
+            "Verify the dispatched producer artifacts", "Read the pair of an hpo release",
+            "Configure git identity",
             "Log in to GHCR (read, for the image-exists probe)",
             "Resolve the landed component pins", "Probe the partner releases (pairing line)",
             "Decide action (pairing rule + idempotent + recover half-failed release + downgrade guard)",
@@ -898,16 +910,22 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
             ("      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}\n", "", 1),
             ("      RELEASE_TAG: ${{ needs.prepare.outputs.tag }}", "      RELEASE_TAG: ${{ inputs.tag }}", 1),
             ("          TAG: ${{ needs.tag-guard.outputs.tag }}", "          TAG: ${{ inputs.tag }}", 2),
-            ("      tag: ${{ needs.prepare.outputs.tag }}", "      tag: ${{ inputs.tag }}", 1),
             ("    needs: tag-guard\n", "", 1),
             ("    needs: [tag-guard, prepare]", "    needs: prepare", 1),
-            ("    if: needs.prepare.outputs.exists == 'false'", "    if: always()", 1),
-            ("    needs: [tag-guard, prepare, publish]", "    needs: [prepare, publish]", 1),
-            ("    needs: [tag-guard, prepare, publish, notify-consumers]",
-             "    needs: [prepare, publish, notify-consumers]", 1),
+            ("    uses: ./.github/workflows/image-cache-arm64.yml\n", "    uses: ./.github/workflows/publish.yml\n", 1),
+            ("    needs: [tag-guard, prepare, arm64-cache]", "    needs: [tag-guard, prepare]", 1),
+            ("    needs: [tag-guard, prepare, arm64-cache]", "    needs: [prepare, arm64-cache]", 1),
+            ("    needs: [tag-guard, prepare, arm64-cache, publish]", "    needs: [prepare, arm64-cache, publish]", 1),
+            ("    needs: [tag-guard, prepare, arm64-cache, publish, notify-consumers]",
+             "    needs: [prepare, arm64-cache, publish, notify-consumers]", 1),
+            ("    needs: [tag-guard, prepare, arm64-cache, publish, notify-consumers]",
+             "    needs: [tag-guard, prepare, publish, notify-consumers]", 1),
             ("    if: " + self.FINALIZE_IF, "    if: ${{ always() }}", 1),
             ("    if: " + self.FINALIZE_IF,
              "    if: " + self.FINALIZE_IF.replace("needs.tag-guard.result == 'success' && ", ""), 1),
+            ("    if: " + self.FINALIZE_IF,
+             "    if: " + self.FINALIZE_IF.replace(
+                 "(needs.arm64-cache.result == 'success' || needs.arm64-cache.result == 'skipped') && ", ""), 1),
             ("    if: " + self.FAILURE_IF, "    if: ${{ failure() && !cancelled() }}", 1),
             ("      - name: Refuse unverified release tag\n",
              "      - run: python3 scripts/release_pipeline.py alert --stage publish\n"
@@ -986,6 +1004,8 @@ class ReleaseTriggerWorkflowTest(unittest.TestCase):
             # 2 tag consumers + the 4 apt guards; every removal must still break a pin
             ("        shell: bash\n", "", 6),
             ("        if: needs.tag-guard.result == 'success'\n", "", 2),
+            ("      tag: ${{ needs.prepare.outputs.tag }}", "      tag: ${{ inputs.tag }}", 2),
+            ("    if: needs.prepare.outputs.exists == 'false'", "    if: always()", 2),
             # All four publish jobs must refuse the release array.
             ("    runs-on: ubuntu-latest\n", '    runs-on: ["self-hosted","pf-ci","pf-ci-release"]\n', 4),
         ):
@@ -2257,6 +2277,108 @@ class HpoWorkflowTest(unittest.TestCase):
             self.assertEqual(result, {})
 
 
+class Arm64CacheWorkflowTest(unittest.TestCase):
+    """The job that `publish` waits for: a build that differs from publish.yml's own would be no use as its cache."""
+
+    PINS = "Read pins and check the pairing rule"
+
+    @classmethod
+    def setUpClass(cls):
+        cls.text = (WORKFLOWS / "image-cache-arm64.yml").read_text(encoding="utf-8")
+        cls.workflow = _workflow("image-cache-arm64.yml")
+        cls.steps = {row.get("name"): row for row in cls.workflow["jobs"]["fill"]["steps"]}
+
+    def test_it_is_called_or_started_by_hand_with_a_tag_and_can_write_nothing(self):
+        inputs = {"inputs": {"tag": {"description": "The existing v* tag whose arm64 half goes into the cache",
+                                     "required": "true", "type": "string"}}}
+        self.assertEqual(self.workflow["on"], {"workflow_call": inputs, "workflow_dispatch": inputs})
+        self.assertEqual(self.workflow["permissions"], {"contents": "read"})
+        self.assertNotIn("permissions", self.workflow["jobs"]["fill"])
+        self.assertNotIn("secrets.", self.text)
+        build = self.steps["Build the arm64 half into the cache"]["with"]
+        self.assertEqual(build["outputs"], "type=cacheonly")
+        self.assertNotIn("push", build)
+
+    def test_it_builds_the_same_thing_as_publish_into_the_scope_that_publish_reads(self):
+        own = self.steps["Build the arm64 half into the cache"]
+        publish = next(row for row in _workflow("publish.yml")["jobs"]["publish"]["steps"]
+                       if row.get("name") == "Inspect hpo arm64")
+        self.assertEqual(own["uses"], publish["uses"])
+        for key in ("context", "file", "target", "platforms", "cache-from", "cache-to"):
+            self.assertEqual(own["with"][key], publish["with"][key], key)
+        arguments = publish["with"]["build-args"]
+        # The same values under the names that each job has for them. The source set is located later.
+        for theirs, ours in (("steps.pins.outputs.", "steps.pair.outputs."), ("env.RELEASE_TAG", "inputs.tag"),
+                             ("${{ steps.source_set.outputs.release-tag }}", ""),
+                             ("needs.tag-guard.outputs.sha", "steps.pair.outputs.commit")):
+            self.assertIn(theirs, arguments)
+            arguments = arguments.replace(theirs, ours)
+        self.assertEqual(own["with"]["build-args"], arguments)
+
+    def pins(self, root, release, message, *, annotated=True):
+        """Run the real step in a checkout that, like actions/checkout, holds the tag as its bare commit."""
+        runner = HpoWorkflowTest()
+        runner.fixture(root)
+        env = runner.environment(root)
+
+        def git(*args):
+            done = subprocess.run(["git", "-c", "user.name=fixture", "-c", "user.email=fixture@localhost",
+                                   "-c", "commit.gpgsign=false", "-c", "tag.gpgsign=false",
+                                   "-c", "core.hooksPath=/dev/null", *args],
+                                  cwd=root, env=env, capture_output=True, text=True, timeout=30)
+            self.assertEqual(done.returncode, 0, done.stderr)
+            return done.stdout.strip()
+        (root / "VERSION").write_text(release + "\n", encoding="utf-8")
+        git("init", "-q")
+        git("add", "VERSION", "scripts/release_pair.py", "docker/GUARD-POLICY-SETS.pin")
+        git("commit", "-q", "-m", "fixture" if annotated else message)
+        git("tag", f"v{release}", *(("-a", "-m", message) if annotated else ()))
+        git("init", "-q", "--bare", str(root / "origin.git"))
+        git("remote", "add", "origin", str(root / "origin.git"))
+        git("push", "-q", "origin", f"refs/tags/v{release}")
+        commit = git("rev-parse", "HEAD")
+        git("update-ref", f"refs/tags/v{release}", commit)
+        done, out = runner.shell(root, self.text, self.PINS, {"TAG": f"v{release}"})
+        return done, out, commit
+
+    def test_the_pins_are_the_tags_own_and_have_to_obey_the_rule(self):
+        cases = (("2.0.1", ("2.0.0", "2.0.0", "2.0.1"), True), ("2.0.0", ("2.0.0", "2.0.0", "2.0.0"), True),
+                 ("2.0.1", ("2.0.0", "2.0.0", "2.0.0"), False), ("2.1.0", ("2.0.0", "2.0.0", "2.1.0"), False),
+                 ("2.0.1", ("2.0.0", "2.0.0", None), False))
+        for release, (engine, codegen, hpo), accepted in cases:
+            with self.subTest(release=release, hpo=hpo), tempfile.TemporaryDirectory() as tmp:
+                message = f"pineforge-release v{release}\n\nengine={engine}\ncodegen={codegen}\n"
+                message += f"hpo={hpo}\n" if hpo else ""
+                done, out, commit = self.pins(Path(tmp), release, message)
+                self.assertEqual(done.returncode == 0, accepted, done.stdout + done.stderr)
+                if accepted:
+                    self.assertEqual({name: out[name] for name in ("version", "engine", "codegen", "hpo", "target", "commit")},
+                                     {"version": release, "engine": engine, "codegen": codegen, "hpo": hpo,
+                                      "target": "hpo", "commit": commit})
+                else:
+                    self.assertIn("hpo", done.stderr)
+
+    def test_a_lightweight_tag_has_no_pins(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            done, _, _ = self.pins(Path(tmp), "2.0.0", "fixture", annotated=False)
+            self.assertNotEqual(done.returncode, 0)
+
+    def test_the_finalizer_goes_on_only_behind_a_cache_job_that_ended_well_or_was_not_needed(self):
+        """GitHub calls a job that was stopped or ran out of time 'cancelled', not 'failure'. It skips
+        `publish` just as a stored candidate does."""
+        with patch.object(sys, "path", [str(REPO / "tools/release-dry-run"), *sys.path]), \
+                patch.object(sys, "dont_write_bytecode", True):
+            import wfrun
+        condition = _workflow("publish.yml")["jobs"]["notify-consumers"]["if"]
+        for cache, publish, goes_on in (("success", "success", True), ("skipped", "skipped", True),
+                                        ("failure", "skipped", False), ("cancelled", "skipped", False),
+                                        ("success", "failure", False), ("success", "cancelled", False)):
+            with self.subTest(cache=cache, publish=publish):
+                results = {"tag-guard": "success", "prepare": "success", "arm64-cache": cache, "publish": publish}
+                context = {"needs": {name: {"result": result} for name, result in results.items()}}
+                self.assertIs(wfrun.evaluate_if(condition, context), goes_on)
+
+
 class AppScopeTest(unittest.TestCase):
     def test_release_jobs_use_protected_environment_and_scoped_tokens(self):
         for name in ("release-finalize.yml", "handle-upstream.yml"):
@@ -3307,8 +3429,9 @@ class ReleaseRunnerWorkflowTest(unittest.TestCase):
                 triggers = [triggers]
             for event in ("pull_request", "pull_request_target"):
                 self.assertNotIn(event, triggers, f"{name}: {event} cannot run release automation")
-            # The reusable caller has no runs-on; its callee's jobs are pinned above.
-            expected = identities | ({"notify-consumers"} if name == "publish.yml" else set())
+            # The two reusable callers have no runs-on; notify-consumers' callee is pinned above,
+            # arm64-cache's in PrTierWorkflowTest.EXEMPT_RUNNERS.
+            expected = identities | ({"arm64-cache", "notify-consumers"} if name == "publish.yml" else set())
             self.assertEqual(set(workflow["jobs"]), expected, f"{name}: release job inventory")
             for identity in sorted(identities):
                 runner = "ubuntu-latest"
@@ -3567,7 +3690,7 @@ class PrTierWorkflowTest(unittest.TestCase):
         "facts-fanout.yml": {"web": "ubuntu-latest", "license": "ubuntu-latest"},
         "handle-upstream.yml": {"bump": "ubuntu-latest"},
         "image-cache-arm64.yml": {"fill": "ubuntu-24.04-arm"},
-        "publish.yml": {"tag-guard": "ubuntu-latest", "prepare": "ubuntu-latest",
+        "publish.yml": {"tag-guard": "ubuntu-latest", "prepare": "ubuntu-latest", "arm64-cache": None,
                         "publish": "ubuntu-latest", "notify-consumers": None,
                         "failure-report": "ubuntu-latest"},
         "release-finalize.yml": {"finalize": "ubuntu-latest", "release-attempt-cleanup": "ubuntu-latest",

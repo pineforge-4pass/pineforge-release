@@ -181,6 +181,8 @@ def producer_preflight(client, component, pin):
 def bindings(client, release_version, engine, codegen, hpo, hub_commit):
     pair.check(release_version, engine, codegen, hpo=hpo)
     match(COMMIT, hub_commit)
+    if hpo and hpo != engine:
+        require(str(artifacts.hpo_pair(client, hpo)) == engine, "hpo release names another pair")
     versions, inventories = {}, {}
     for role, pin in (("engine", engine), ("codegen", codegen), ("hpo", hpo)):
         if pin:
@@ -306,7 +308,9 @@ def finalize(client, store, registry, row):
     # An immutable manifest is the commit point. Every step below can replay.
     registry.point(str(v), event["image"]["digest"], fixed=True)
     # Preserve the existing fixed alias formats, but only after readiness.
-    component_tag = "engine" + event["versions"]["engine"]["version"] + "-codegen" + event["versions"]["codegen"]["version"]
+    pins = event["versions"]
+    component_tag = pair.component_tag(pins["engine"]["version"], pins["codegen"]["version"],
+                                       pins["hpo"]["version"] if pins["hpo"] else "")
     registry.point(component_tag, event["image"]["digest"], fixed=True)
     registry.point("sha-" + event["hub_commit"][:7], event["image"]["digest"], fixed=True)
     newest = finalized_version(store)
@@ -1002,7 +1006,15 @@ def reconcile(client, store):
         # A codegen/HPO listing cannot authorize replay around an absent engine
         # listing: the desired capable engine's published prerequisites are a
         # barrier even when only its partners' notifications were discovered.
-        checks.add((desired, "engine"))
+        # An hpo that goes further alone names the released engine it needs.
+        barrier = desired
+        if (desired, "hpo") in selected and (desired, "engine") not in selected:
+            try:
+                barrier = artifacts.hpo_pair(client, desired)
+            except (Pending, Invalid, ValueError, KeyError, TypeError):
+                report_issue(client, f"producer-hpo-{desired}", f"Producer hpo {desired}: verification failed", run_link())
+                raise Invalid("producer reconciliation failed") from None
+        checks.add((barrier, "engine"))
     verified = []
     for v, component in sorted(checks, key=lambda item: (item[0], item[1])):
         try:
@@ -1039,6 +1051,8 @@ def main():
     for field in ("release-version", "engine", "codegen", "hub-commit", "output"):
         p.add_argument("--" + field, required=True)
     p.add_argument("--hpo", default="")
+    p = sub.add_parser("hpo-pair")
+    p.add_argument("version")
     p = sub.add_parser("candidate-exists")
     p.add_argument("tag")
     p = sub.add_parser("publish-policy")
@@ -1079,6 +1093,8 @@ def main():
         elif args.cmd == "bindings":
             Path(args.output).write_bytes(canonical(bindings(client, args.release_version, args.engine,
                                                           args.codegen, args.hpo, args.hub_commit)))
+        elif args.cmd == "hpo-pair":
+            print("hpo_pair=" + str(artifacts.hpo_pair(client, args.version)))
         elif args.cmd == "candidate-exists":
             print("exists=" + ("true" if candidate_exists(store, args.tag) else "false"))
         elif args.cmd == "publish-policy":
@@ -1150,7 +1166,7 @@ def main():
     except Pending as error:
         print("::notice::" + str(error), file=sys.stderr)
         return 3
-    except ConfigurationError as error:
+    except (ConfigurationError, artifacts.PairRefused) as error:
         print("::error::" + str(error), file=sys.stderr)
         return 1
     except (Invalid, ValueError, OSError, KeyError, TypeError, pair.RuleError):

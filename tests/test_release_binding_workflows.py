@@ -982,10 +982,11 @@ class ReleaseChainReplayTests(unittest.TestCase):
     ROLES = ("engine", "codegen", "hpo")
     handler = wiring.HandlerPublicationReplayTest()
 
-    def chain(self):
+    def chain(self, **versions):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
-        return self.handler.replay(Path(directory.name), version="2.0.0", landed="1.16.0", latest="1.16.0")
+        versions = versions or {"version": "2.0.0", "landed": "1.16.0", "latest": "1.16.0"}
+        return self.handler.replay(Path(directory.name), **versions)
 
     def test_two_of_three_producers_released_tags_and_starts_nothing(self):
         for missing in self.ROLES:
@@ -1071,6 +1072,70 @@ class ReleaseChainReplayTests(unittest.TestCase):
         self.assertIsNotNone(store.read(row, contract.ASSET))
         self.assertEqual({op[0] for op in registry.operations}, {
             "2.0.0", "engine2.0.0-codegen2.0.0", "sha-" + commit[:7], "latest", "2.0"})
+
+    def test_optimizer_alone_goes_from_its_event_to_a_ready_release_on_the_released_pair(self):
+        """Release 2.0.1: only hpo is new. No engine or codegen 2.0.1 exists anywhere in this world."""
+        from test_release_main_proof import FinalizerProofClient, FinalizerSweepTests
+        from test_release_parity_wire import finalization_case, release_case
+
+        chain = self.chain(version="2.0.1", pair="2.0.0", landed="2.0.0", latest="2.0.0")
+        result = chain.event("hpo", {"hpo"})
+        self.assertTrue(result["ok"], result["text"])
+        decision = result["steps"]["decide"]["outputs"]
+        self.assertEqual((decision["mode"], decision["awaiting"]), ("bump", ""))
+        self.assertEqual([decision[role] for role in (*self.ROLES, "release")], ["2.0.0", "2.0.0", "2.0.1", "2.0.1"])
+        self.assertIn("refs/tags/v2.0.1 ", chain.refs())
+        self.assertEqual((chain.work / "VERSION").read_text(), "2.0.1\n")
+        starts = self.handler.dispatches(result)
+        self.assertEqual([start["inputs"] for start in starts], [{"tag": "v2.0.1"}])
+        needs, image_job = chain.publish(starts[0])
+        self.assertTrue(image_job)
+        commit = needs["tag-guard"]["outputs"]["sha"]
+        # publish.yml and the arm64 job read these pins out of the tag's message.
+        message = subprocess.run(["git", "for-each-ref", "--format=%(contents:body)", "refs/tags/v2.0.1"],
+                                 cwd=chain.origin, env=chain.env, capture_output=True, text=True, check=True).stdout
+        self.assertEqual(message.split(), ["engine=2.0.0", "codegen=2.0.0", "hpo=2.0.1"])
+        manifest, built = release_case("2.0.0", "2.0.1")
+        for obj in (manifest, built):
+            obj["hub_commit"] = commit
+        chain.store_candidate(contract.canonical(built))
+        # The same event again, now that the candidate exists: nothing moves and nothing starts.
+        refs = chain.refs()
+        again = chain.event("hpo", {"hpo"})
+        self.assertTrue(again["ok"], again["text"])
+        self.assertEqual(again["steps"]["decide"]["outputs"]["mode"], "noop")
+        self.assertEqual((chain.refs(), self.handler.dispatches(again)), (refs, []))
+        # The finalizer needs no facts beyond those of the pair 2.0.0, which are on main already.
+        _, store, registry, row = finalization_case(manifest, built)
+        client = FinalizerProofClient(manifest)
+        self.assertNotIn("2.0.1", client.facts["releases"])
+        with patch.object(pipeline, "npm", return_value=manifest["versions"]["codegen"]):
+            code, deliveries, _ = FinalizerSweepTests().sweep(client, store, registry)
+        self.assertEqual((code, deliveries), (0, [{"consumer": "offline", "tag": "v2.0.1", "attempt": 1}]))
+        self.assertFalse(row["draft"])
+        self.assertEqual({op[0] for op in registry.operations}, {
+            "2.0.1", "engine2.0.0-codegen2.0.0-hpo2.0.1", "sha-" + commit[:7], "latest", "2.0"})
+
+    def test_first_event_of_a_full_patch_release_waits_whichever_producer_sends_it(self):
+        for role in self.ROLES:
+            with self.subTest(role=role):
+                chain = self.chain(version="2.0.1", landed="2.0.0", latest="2.0.0")
+                before = chain.refs()
+                result = chain.event(role, {role})
+                self.assertTrue(result["ok"], result["text"])
+                decision = result["steps"]["decide"]["outputs"]
+                self.assertEqual((decision["mode"], set(decision["awaiting"].split(","))),
+                                 ("wait", set(self.ROLES) - {role}))
+                self.assertEqual((chain.refs(), self.handler.dispatches(result)), (before, []))
+
+    def test_optimizer_on_a_pair_that_the_rule_does_not_allow_stops_before_the_decision(self):
+        chain = self.chain(version="2.1.0", pair="2.0.0", landed="2.0.0", latest="2.0.0")
+        before = chain.refs()
+        result = chain.event("hpo", {"hpo"})
+        self.assertEqual(result["failed_step"], "Read the pair of an hpo release")
+        self.assertIn("release 2.1.0 + engine 2.0.0 + codegen 2.0.0 + hpo 2.1.0 break the pairing rule", result["text"])
+        self.assertNotIn("decide", result["steps"])
+        self.assertEqual((chain.refs(), self.handler.dispatches(result)), (before, []))
 
 
 if __name__ == "__main__":

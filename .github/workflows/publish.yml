@@ -4,9 +4,10 @@ name: publish
 # and all package identities before moving aliases and dispatching consumers.
 # Dispatched on main with the existing v* tag that handle-upstream.yml pushes
 # (or a manual tag). The tag value equals VERSION (asserted below).
-# From 1.0.0 on the image pairs engine and codegen at the release version
+# From 1.0.0 on the image pairs engine and codegen at one version
 # (scripts/release_pair.py check). The hpo cutoff also lives in that script:
 # from it, the tag must explicitly pin hpo and the checked pin goes to the build.
+# The release version is hpo's: the pair's own, or a later patch of it.
 # A prerelease tag (vX.Y.Z-rc.N) is published as a GitHub prerelease with the
 # fixed tags X.Y.Z-rc.N, engine<E>-codegen<C>
 # and sha-<short> only, and sends `prerelease: true` downstream; `latest` and
@@ -118,8 +119,18 @@ jobs:
           TAG: ${{ needs.tag-guard.outputs.tag }}
         run: python3 scripts/release_pipeline.py candidate-exists "$TAG" >> "$GITHUB_OUTPUT"
 
-  publish:
+  arm64-cache:
+    # Compiles the arm64 half on a real arm64 machine into the cache that `publish` reads.
     needs: [tag-guard, prepare]
+    if: needs.prepare.outputs.exists == 'false'
+    uses: ./.github/workflows/image-cache-arm64.yml
+    with:
+      tag: ${{ needs.prepare.outputs.tag }}
+    permissions:
+      contents: read
+
+  publish:
+    needs: [tag-guard, prepare, arm64-cache]
     if: needs.prepare.outputs.exists == 'false'
     # pineforge-release runs on GitHub-hosted runners; standing exception for this repository
     runs-on: ubuntu-latest
@@ -219,8 +230,8 @@ jobs:
           echo "pins: engine=$e codegen=$c${h:+ hpo=$h}"
 
       # From 1.0.0 on engine and codegen share one version, prerelease included,
-      # and the release version is that version: a mismatched pair fails here
-      # naming both, before anything is built. The 0.x line keeps independent
+      # and the release version is that version or, with hpo's own, a later patch
+      # of it: a mismatched pair fails here naming both, before anything is built. The 0.x line keeps independent
       # pins and is stable-only. Emits line, prerelease, codegen_pypi, and
       # moving (a stable release that is the newest stable tag when this run
       # starts: re-running an older release never moves `latest` / X.Y back;
@@ -717,8 +728,10 @@ jobs:
             --amd64 "$RUNNER_TEMP/pushed-debian-amd64.tsv" --arm64 "$RUNNER_TEMP/pushed-debian-arm64.tsv"
 
   notify-consumers:
-    needs: [tag-guard, prepare, publish]
-    if: ${{ !cancelled() && needs.tag-guard.result == 'success' && needs.prepare.result == 'success' && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
+    needs: [tag-guard, prepare, arm64-cache, publish]
+    # A stored candidate skips `arm64-cache` and `publish`, and may go on. A cache job that failed, was
+    # stopped or ran out of time skips `publish` as well, and has nothing to finalize.
+    if: ${{ !cancelled() && needs.tag-guard.result == 'success' && needs.prepare.result == 'success' && (needs.arm64-cache.result == 'success' || needs.arm64-cache.result == 'skipped') && (needs.publish.result == 'success' || needs.publish.result == 'skipped') }}
     uses: ./.github/workflows/release-finalize.yml
     with:
       tag: ${{ needs.prepare.outputs.tag }}
@@ -730,7 +743,7 @@ jobs:
       actions: read
 
   failure-report:
-    needs: [tag-guard, prepare, publish, notify-consumers]
+    needs: [tag-guard, prepare, arm64-cache, publish, notify-consumers]
     if: ${{ always() && !cancelled() && (needs.tag-guard.result != 'success' || contains(needs.*.result, 'failure')) }}
     # pineforge-release runs on GitHub-hosted runners; standing exception for this repository
     runs-on: ubuntu-latest

@@ -61,8 +61,8 @@ def alternate_identity(identity):
     return {**descriptor, "descriptor_sha256": digest(raw), "sums_sha256": digest(sums)}
 
 
-def wire_case(root, *, release=PARITY_CAPABILITY_FROM):
-    manifest = fixture_manifest(release)
+def wire_case(root, *, release=PARITY_CAPABILITY_FROM, hpo=None):
+    manifest = fixture_manifest(release, hpo)
     write_bundle(root, descriptor_commit=manifest["versions"]["engine"]["commit"])
     identity, inventory = fixture_identity(root)
     manifest["versions"]["engine"]["parity"] = copy.deepcopy(identity)
@@ -76,13 +76,13 @@ def wire_case(root, *, release=PARITY_CAPABILITY_FROM):
     return manifest, built, identity, inventory
 
 
-def release_case(release):
-    """A matching manifest and candidate on either side of the parity cutoff."""
+def release_case(release, hpo=None):
+    """A matching manifest and candidate on either side of the parity cutoff; hpo goes ahead of the pair."""
     if not contract.parity_capable(release):
-        manifest = fixture_manifest(release)
+        manifest = fixture_manifest(release, hpo)
         return manifest, candidate(manifest)
     with tempfile.TemporaryDirectory() as tmp:
-        manifest, built, _, _ = wire_case(Path(tmp) / "parity", release=release)
+        manifest, built, _, _ = wire_case(Path(tmp) / "parity", release=release, hpo=hpo)
     return manifest, built
 
 

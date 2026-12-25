@@ -704,6 +704,126 @@ class HpoPairingTest(unittest.TestCase):
                 self.assertEqual(outputs(proc)["mode"], "bump")
 
 
+class HpoAheadTest(unittest.TestCase):
+    """Hpo and the image go further alone, as a later patch on a released pair."""
+
+    COMPONENTS = ("engine", "codegen", "hpo")
+
+    def decision(self, component, version, *, pair="", landed=("2.0.0", "2.0.0"), current=None,
+                 published=(), latest=None, image=True):
+        landed_pair, landed_hpo = landed
+        return rp.decide(component, version, "", landed_pair, landed_pair, current or landed_hpo,
+                         False, image, False, prev_hpo=landed_hpo, hpo_pair=pair,
+                         partners_published={name: name in published for name in self.COMPONENTS},
+                         partners_latest=latest)
+
+    def pins(self, result):
+        return tuple(result[name] for name in (*self.COMPONENTS, "release"))
+
+    def test_a_later_hpo_builds_on_the_pair_its_source_names(self):
+        for landed, version in ((("2.0.0", "2.0.0"), "2.0.1"), (("2.0.0", "2.0.1"), "2.0.2"),
+                                (("2.0.0", "2.0.9"), "2.0.10"), (("1.16.0", "1.16.0"), "2.0.1")):
+            for spelling in (version, "v" + version):
+                with self.subTest(landed=landed, version=spelling):
+                    # Neither engine nor codegen has this version, and nothing waits for one.
+                    result, note = self.decision("hpo", spelling, pair="2.0.0", landed=landed,
+                                                 latest={"engine": "2.0.0", "codegen": "2.0.0"})
+                    self.assertEqual((result["mode"], result["awaiting"], result["retag"]), ("bump", "", "false"))
+                    self.assertEqual(self.pins(result), ("2.0.0", "2.0.0", version, version))
+                    self.assertIn(f"engine 2.0.0 + codegen 2.0.0 + hpo {version} -> release v{version}", note)
+
+    def test_the_first_event_of_a_full_patch_release_still_waits(self):
+        for component in self.COMPONENTS:
+            partners = set(self.COMPONENTS) - {component}
+            for pair in ("", "2.0.1") if component == "hpo" else ("",):
+                with self.subTest(component=component, pair=pair):
+                    result, _ = self.decision(component, "2.0.1", pair=pair,
+                                              latest={name: "2.0.0" for name in partners})
+                    self.assertEqual((result["mode"], result["release"]), ("wait", ""))
+                    self.assertEqual(set(result["awaiting"].split(",")), partners)
+                    result, _ = self.decision(component, "2.0.1", pair=pair, published=partners)
+                    self.assertEqual((result["mode"], self.pins(result)), ("bump", ("2.0.1",) * 4))
+
+    def test_a_pair_that_the_rule_does_not_allow_is_refused(self):
+        for version, pair in (("2.1.0", "2.0.0"), ("3.0.0", "2.0.0"), ("2.0.1", "1.16.0"),
+                              ("2.0.1", "2.0.2"), ("2.0.1-rc.1", "2.0.0"), ("2.0.1", "2.0.0-rc.1"),
+                              ("2.0.1-rc.2", "2.0.1-rc.1")):
+            with self.subTest(version=version, pair=pair), self.assertRaises(rp.RuleError) as caught:
+                self.decision("hpo", version, pair=pair)
+            for part in (f"hpo {version}", f"engine {pair}", f"codegen {pair}", "later stable patch"):
+                self.assertIn(part, str(caught.exception))
+
+    def test_a_number_that_engine_or_codegen_has_used_is_not_free_for_hpo_alone(self):
+        for published in ({"engine"}, {"codegen"}, {"engine", "codegen"}):
+            with self.subTest(published=published), self.assertRaises(rp.RuleError) as caught:
+                self.decision("hpo", "2.0.1", pair="2.0.0", published=published)
+            for part in ("mismatched pair", "released 2.0.1", "engine 2.0.0 + codegen 2.0.0", *published):
+                self.assertIn(part, str(caught.exception))
+
+    def test_a_release_with_a_later_hpo_is_landed_like_any_other(self):
+        landed = ("2.0.0", "2.0.1")
+        # Its own three events are repeats, whichever of them arrives again.
+        for component, version, pair in (("engine", "2.0.0", ""), ("codegen", "2.0.0", ""), ("hpo", "2.0.1", "2.0.0")):
+            for image, mode in ((True, "noop"), (False, "republish")):
+                with self.subTest(component=component, image=image):
+                    result, _ = self.decision(component, version, pair=pair, landed=landed, image=image)
+                    self.assertEqual((result["mode"], self.pins(result)),
+                                     (mode, ("2.0.0", "2.0.0", "2.0.1", "2.0.1")))
+        # The next pair takes a number above the release, also above the one that hpo used.
+        for component in self.COMPONENTS[:2]:
+            with self.subTest(component=component), self.assertRaisesRegex(rp.RuleError, "release 2.0.1 stands already"):
+                self.decision(component, "2.0.1", landed=landed, published=self.COMPONENTS)
+        for component in self.COMPONENTS:
+            for version in ("2.0.2", "2.1.0"):
+                with self.subTest(component=component, version=version):
+                    result, _ = self.decision(component, version, landed=landed,
+                                              latest={"engine": "2.0.0", "codegen": "2.0.0", "hpo": "2.0.1"})
+                    self.assertEqual(result["mode"], "wait")
+                    result, _ = self.decision(component, version, landed=landed, published=self.COMPONENTS)
+                    self.assertEqual((result["mode"], self.pins(result)), ("bump", (version,) * 4))
+
+    def test_neither_the_release_nor_its_pair_goes_back(self):
+        for version, pair, landed in (("2.0.1", "2.0.0", ("2.0.0", "2.0.2")), ("2.0.0", "2.0.0", ("2.0.0", "2.0.1")),
+                                      ("2.0.4", "2.0.2", ("2.0.3", "2.0.3"))):
+            with self.subTest(version=version, landed=landed), self.assertRaisesRegex(rp.RuleError, "goes back"):
+                self.decision("hpo", version, pair=pair, landed=landed)
+
+    def test_a_half_done_release_with_a_later_hpo_is_tagged_in_place(self):
+        result, _ = self.decision("hpo", "2.0.1", pair="2.0.0", current="2.0.1", image=False)
+        self.assertEqual((result["mode"], result["retag"], self.pins(result)),
+                         ("bump", "true", ("2.0.0", "2.0.0", "2.0.1", "2.0.1")))
+        with self.assertRaisesRegex(rp.RuleError, "VERSION 2.0.5"):
+            self.decision("hpo", "2.0.1", pair="2.0.0", current="2.0.5")
+
+    def test_cli_takes_the_pair_and_the_check_accepts_what_it_decides(self):
+        proc = run("decide", "--component=hpo", "--version=2.0.1", "--prev-engine=2.0.0", "--prev-codegen=2.0.0",
+                   "--prev-hpo=2.0.0", "--current-release=2.0.0", "--hpo-pair=2.0.0")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        decided = outputs(proc)
+        self.assertEqual((decided["mode"], self.pins(decided)), ("bump", ("2.0.0", "2.0.0", "2.0.1", "2.0.1")))
+        proc = run("check", f"--release={decided['release']}", f"--engine={decided['engine']}",
+                   f"--codegen={decided['codegen']}", f"--hpo={decided['hpo']}", "--newest-stable=v2.0.1")
+        self.assertEqual(proc.returncode, 0, proc.stderr)
+        self.assertEqual(outputs(proc), {
+            "line": "pair", "prerelease": "false", "moving": "true", "codegen_pypi": "2.0.0", "hpo": "2.0.1",
+            "target": "hpo", "hpo_pep440": "2.0.1", "hpo_version_arg": "HPO_VERSION=2.0.1"})
+
+    def test_check_keeps_the_rule_for_the_image(self):
+        for release, engine, codegen, hpo in (
+                ("2.0.1", "2.0.0", "2.0.0", "2.0.0"), ("2.0.0", "2.0.0", "2.0.0", "2.0.1"),
+                ("2.0.1", "2.0.0", "2.0.1", "2.0.1"), ("2.0.1", "2.0.1", "2.0.0", "2.0.1"),
+                ("2.1.0", "2.0.0", "2.0.0", "2.1.0"), ("2.0.0", "2.0.1", "2.0.1", "2.0.0"),
+                ("2.0.1-rc.1", "2.0.0", "2.0.0", "2.0.1-rc.1"), ("2.0.1", "2.0.1-rc.1", "2.0.1-rc.1", "2.0.1")):
+            with self.subTest(release=release, engine=engine, codegen=codegen, hpo=hpo), \
+                    self.assertRaisesRegex(rp.RuleError, "break the pairing rule"):
+                rp.check(release, engine, codegen, hpo=hpo)
+
+    def test_the_fixed_name_by_components_names_what_differs(self):
+        self.assertEqual(rp.component_tag("1.5.0", "1.5.0"), "engine1.5.0-codegen1.5.0")
+        self.assertEqual(rp.component_tag("2.0.0", "2.0.0", "2.0.0"), "engine2.0.0-codegen2.0.0")
+        self.assertEqual(rp.component_tag("2.0.0", "2.0.0", "2.0.1"), "engine2.0.0-codegen2.0.0-hpo2.0.1")
+
+
 class CheckHpoTest(unittest.TestCase):
     def test_pre_cutoff_positional_newest_stable_callers_keep_their_outputs(self):
         cases = (("0.1.26", "0.13.1", "0.10.4", "true"),

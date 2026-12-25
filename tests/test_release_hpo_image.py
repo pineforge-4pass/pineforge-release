@@ -1177,7 +1177,18 @@ RUN --mount=type=secret,id=github_token set -eu; \
                     ("2.0.0", "2.0.0", 7, False),
                     ("2.0.0", "2.0.0", None, False),
                     ("2.0.0-rc.1", "2.0.0rc1", 10, True),
-                    ("2.0.0-rc.1", "2.0.0", 10, False)):
+                    ("2.0.0-rc.1", "2.0.0", 10, False),
+                    # a later patch of the same released X.Y, and nothing beyond it
+                    ("2.0.0", "2.0.1", 10, True),
+                    ("2.0.9", "2.0.10", 10, True),
+                    ("2.0.10", "2.0.9", 10, False),
+                    ("2.0.1", "2.0.0", 10, False),
+                    ("2.0.0", "2.0.1", 7, False),
+                    ("2.0.0", "2.1.0", 10, False),
+                    ("2.0.0", "2.1.1", 10, False),
+                    ("2.0.0", "12.0.1", 10, False),
+                    ("2.0.0", "2.0.1rc1", 10, False),
+                    ("2.0.0-rc.1", "2.0.1", 10, False)):
                 with self.subTest(engine=engine, hpo=hpo, abi=abi):
                     header.write_text("" if abi is None else f"#define PF_ABI_VERSION {abi}\n",
                                       encoding="utf-8")
@@ -1580,18 +1591,18 @@ class DispatcherModuleTest(unittest.TestCase):
 
 
 class ReadmePairRuleTest(unittest.TestCase):
-    # SHA-256 of 26 lines of README.md: the "## Pairing and prereleases" section, from its heading to the
+    # SHA-256 of 33 lines of README.md: the "## Pairing and prereleases" section, from its heading to the
     # credentials line ending "no personal access tokens." (the pair rule). The section is found by its heading,
     # so text above it may grow.
     # A checkout in CI has no origin/main, so the rule is pinned by digest; a deliberate change of the rule changes
     # this value in the same commit.
-    PAIR_RULE_SHA256 = "c126034c3081e04303688f067717a36185b594dbfbb592559980feacaa57cfd2"
+    PAIR_RULE_SHA256 = "1f1271402847557612aa5f77df961ccdf649b8dedf09f3f7c08c8ec875a7fa90"
 
     def test_pair_rule_section_matches_the_pinned_digest(self):
         lines = (REPO / "README.md").read_bytes().splitlines(keepends=True)
         self.assertEqual(lines.count(b"## Pairing and prereleases\n"), 1)
         start = lines.index(b"## Pairing and prereleases\n")
-        self.assertEqual(hashlib.sha256(b"".join(lines[start:start + 26])).hexdigest(), self.PAIR_RULE_SHA256)
+        self.assertEqual(hashlib.sha256(b"".join(lines[start:start + 33])).hexdigest(), self.PAIR_RULE_SHA256)
 
 
 if __name__ == "__main__":

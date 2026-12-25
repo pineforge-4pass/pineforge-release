@@ -283,8 +283,9 @@ The engine (the C++ runtime) and the transpiler (`pineforge-codegen`) are
 separate products. This repo is the single place they are composed. On the 0.x
 line they have **independent version lineages**: it pins each one independently
 and owns its **own semver**. From 1.0.0 on they **share one version**: the only
-supported pair is engine `vX.Y.Z` with codegen `X.Y.Z`, prerelease included, and
-the release version is that pair version (see [Pairing](#pairing-and-prereleases)).
+supported pair is engine `vX.Y.Z` with codegen `X.Y.Z`, prerelease included. The
+release version is that pair version, or a later patch of it when only the
+optimizer is newer (see [Pairing](#pairing-and-prereleases)).
 Downstream consumers — the MCP servers, the app and end users — depend on this
 combined image, never on the bare engine.
 
@@ -297,7 +298,7 @@ as build-args with no defaults.
 |---------|-------|---------|
 | `ENGINE_VERSION` | resolved by CI; recorded in the release tag message + `io.pineforge.engine.version` label | `pineforge-engine` release whose static-lib tarball (libpineforge.a + headers) is fetched |
 | `CODEGEN_VERSION` | resolved by CI; recorded in the release tag message + `io.pineforge.codegen.version` label | `pineforge-codegen` PyPI version baked in |
-| `VERSION` | repo root | 0.x: this image's own semver; from 1.0.0 on: the pair version |
+| `VERSION` | repo root | 0.x: this image's own semver; from 1.0.0 on: the pair version, or a later patch of it with a newer optimizer |
 
 The combined image also carries `io.pineforge.engine.version` /
 `io.pineforge.codegen.version` labels and the
@@ -434,12 +435,19 @@ Tag only when steps 3, 4 and 5 pass.
   event for that pair tags that commit. If both upstreams released but the hub only
   shows the first event's wait (the partner's dispatch was lost), re-run that
   waiting run: it probes again and completes the pair.
+- **The optimizer** (`pineforge-hpo`) is part of the image from 1.6.0 on, and
+  `VERSION` is its version. In a full release that is the pair's, and an event
+  waits for all three. The optimizer and the image can also go further alone, as a
+  later patch of the same `X.Y`: 2.0.1 with engine and codegen 2.0.0. The two
+  submodules in the optimizer's tagged source name the pair it was tested with;
+  if they aren't the tags of a released pair, the event fails and says so. The next
+  engine and codegen then need a number above the last release.
 - **Prereleases** (`X.Y.Z-rc.N`; PyPI spells the codegen
   `X.Y.ZrcN`) are published as a GitHub prerelease that is
   never Latest, with `prerelease: true` downstream.
 - `client_payload.force: true` lets a 0.x event move its component backwards. On
-  the 1.0 line a release older than the landed pair is refused even forced: the
-  release version is the pair's, so roll back by re-pointing image tags.
+  the 1.0 line neither the release nor its pair goes back, even forced: roll back
+  by re-pointing image tags.
 
 Credentials are a single org GitHub App (`PINEFORGE_APP_ID` /
 `PINEFORGE_APP_PRIVATE_KEY`); no personal access tokens.
@@ -454,9 +462,11 @@ combined image, package identities and facts (stable: measured release facts; pr
 
 `X.Y.Z` · `X.Y` · `latest` · `engine<E>-codegen<C>` · `sha-<short>`
 
-`latest` and `X.Y` move only for the newest stable release. A prerelease (for
-example `1.0.0-rc.1`) gets `X.Y.Z-rc.N` · `engine<E>-codegen<C>` · `sha-<short>`
-only.
+`latest` and `X.Y` move, and only to the newest stable release. Every other name
+stays on its image for good. So an image with an optimizer newer than its engine
+and codegen has `engine<E>-codegen<C>-hpo<H>` in place of `engine<E>-codegen<C>`,
+which stays with the image that had it first. A prerelease (for example
+`1.0.0-rc.1`) gets `X.Y.Z-rc.N` · `engine<E>-codegen<C>` · `sha-<short>` only.
 
 ## Offline runtime and TLS
 

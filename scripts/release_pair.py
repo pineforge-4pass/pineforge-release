@@ -14,8 +14,10 @@ included: an event whose partner has not published that version yet waits,
 a partner that has released a different new version is a mismatch that fails,
 and the hub release version is the pair's. HPO_PAIRING_FROM is the single
 cutoff: by semver precedence, hpo joins at that version, including that rc and
-every later version. Then all three components must share the release version,
-an event waits for every missing partner, and the tag must carry an explicit hpo pin.
+every later version. Then hpo and the release share one version, too. It is the
+pair's own, and an event waits for every missing partner; or it is a later stable
+patch of the same X.Y, when hpo and the image go further alone on a released pair,
+the one that hpo's tagged source names. The tag must carry an explicit hpo pin.
 Hpo events may use either spelling; decisions and tag pins use semver, while
 its GitHub release tags, wheel assets and build argument use PEP 440.
 
@@ -46,6 +48,8 @@ _VERSION_RE = re.compile(
 _PEP440_PRE = {"rc": "rc"}
 HPO_PAIRING_FROM = "1.6.0-rc.1"
 _COMPONENTS = ("engine", "codegen", "hpo")
+_PAIR_RULE = ("engine and codegen share one version, release and hpo share one version, and that is "
+              "the pair's own or a later stable patch of the same X.Y")
 
 
 class RuleError(Exception):
@@ -142,20 +146,39 @@ def _component(component: str, version: Version) -> None:
         raise RuleError(f"refusing hpo {version}: hpo joins the pairing at {HPO_PAIRING_FROM}")
 
 
-def _triple_pin(r: Version, e: Version, c: Version, raw_hpo: str, context: str) -> Version:
-    """Validate all pins together so an error names every version, including hpo."""
-    pins = f"release {r} + engine {e} + codegen {c}"
+def _on_pair(release: Version, pair: Version) -> bool:
+    """A release carries its pair's own version, or a later stable patch of the same X.Y."""
+    return release == pair or (
+        not release.prerelease and not pair.prerelease and release > pair
+        and (release.major, release.minor) == (pair.major, pair.minor))
+
+
+def _triple_pin(r: Optional[Version], e: Version, c: Version, raw_hpo: str, context: str) -> Version:
+    """Validate all pins together so an error names every version, including hpo.
+
+    The landed pins come without r: the release always carries hpo's version.
+    """
+    pins = ("" if r is None else f"release {r} + ") + f"engine {e} + codegen {c}"
     if not raw_hpo:
         raise RuleError(f"{context}: {pins} is missing hpo=; hpo joins the pairing at {HPO_PAIRING_FROM}")
     try:
         h = parse(raw_hpo)
     except ValueError as err:
         raise RuleError(f"{context}: {pins} + invalid hpo {raw_hpo!r}: {err}") from err
-    if not r == e == c == h:
+    if e != c or (r is not None and r != h) or not _on_pair(h, e):
         raise RuleError(f"{context}: {pins} + hpo {h} break the pairing rule; from "
-                        f"{HPO_PAIRING_FROM} on release, engine, codegen and hpo must share "
-                        "one version, prerelease included")
+                        f"{HPO_PAIRING_FROM} on {_PAIR_RULE}")
     return h
+
+
+def component_tag(engine: str, codegen: str, hpo: str = "") -> str:
+    """The image's fixed name by its components.
+
+    A fixed name never moves, so it names whatever tells two images apart: hpo as
+    well, once its version is not the pair's.
+    """
+    name = f"engine{engine}-codegen{codegen}"
+    return name if hpo in ("", engine) else f"{name}-hpo{hpo}"
 
 
 def latest_pep440(versions: Iterable[str], *, tags: bool = False) -> Optional[Version]:
@@ -194,7 +217,8 @@ def latest_tag(tags: Iterable[str], stable: bool = False) -> Optional[str]:
 def _decide_triple(component: str, v: Version, ep: Version, cp: Version,
                    hp: Optional[Version], cur: Version, other_published: bool,
                    image_exists: bool, partner_latest: str,
-                   partners_published: Optional[dict], partners_latest: Optional[dict]) -> tuple:
+                   partners_published: Optional[dict], partners_latest: Optional[dict],
+                   named: Optional[Version] = None) -> tuple:
     prev = {"engine": ep, "codegen": cp, "hpo": hp}
     published, latest = dict(partners_published or {}), dict(partners_latest or {})
     # Retain the old facts for the engine/codegen partner; they never supply hpo.
@@ -206,16 +230,32 @@ def _decide_triple(component: str, v: Version, ep: Version, cp: Version,
         raise RuleError("unexpected component in partner facts")
     if any(type(value) is not bool for value in published.values()):
         raise RuleError("partner publication facts must be booleans")
+    # The versions this event asks for: all three its own, unless an hpo release
+    # names an earlier pair. Then the caller has proven that pair released.
+    alone = component == "hpo" and named is not None and named != v
+    pair = named if alone else v
+    wanted = {"engine": pair, "codegen": pair, "hpo": v}
+    if component != "hpo" and v == ep:
+        wanted = dict(prev)  # a repeated event of the landed pair, whichever hpo it has by now
+    taken = [name for name in ("engine", "codegen") if alone and published.get(name, False)]
+    if taken:
+        raise RuleError(f"mismatched pair: {' and '.join(taken)} released {v}, but hpo {v} names the pair "
+                        f"engine {pair} + codegen {pair}; one number belongs to one release")
     partners = [name for name in _COMPONENTS if name != component]
-    missing = [name for name in partners if prev[name] != v and not published.get(name, False)]
+    missing = [] if alone else [name for name in partners
+                                if prev[name] != wanted[name] and not published.get(name, False)]
     landed = f"engine {ep} + codegen {cp} + hpo {hp or '(not paired yet)'}"
     landed_pair = ep.line == "pair" or cp.line == "pair"
-    if landed_pair and v < ep:
-        raise RuleError(f"refusing {component} {v} below the landed pair {ep}, even forced: "
-                        f"the release version is the pair's ({landed})")
-    retag = cur == v and v != ep and not missing
+    release, released = wanted["hpo"], hp or ep  # a release carries hpo's version
+    if landed_pair and (release < released or wanted["engine"] < ep):
+        raise RuleError(f"refusing {component} {v} on the pair {wanted['engine']}, even forced: "
+                        f"neither the release nor its pair goes back (landed: {landed})")
+    if landed_pair and release == released and wanted != prev:
+        raise RuleError(f"refusing {component} {v}: release {released} stands already (landed: {landed}); "
+                        "the next pair needs a higher version")
+    retag = cur == release and release != released and not missing
     if not retag:
-        if landed_pair and cur != ep:
+        if landed_pair and cur != released:
             raise RuleError(f"VERSION {cur} does not match the landed pair {landed}; "
                             f"if main carries its release commit without its tag, send an "
                             f"event for {cur} again only after that exact release commit's "
@@ -229,11 +269,12 @@ def _decide_triple(component: str, v: Version, ep: Version, cp: Version,
     out = {"line": v.line, "eprev": str(ep), "cprev": str(cp), "hprev": str(hp) if hp else "",
            "release": "", "prerelease": _flag(v.prerelease), "awaiting": "", "retag": _flag(retag)}
     if not missing:
-        mode = ("noop" if image_exists else "republish") if ep == cp == hp == v else "bump"
-        out.update(mode="bump" if retag else mode, release=str(v),
-                   **{name: str(v) for name in _COMPONENTS})
+        mode = ("noop" if image_exists else "republish") if wanted == prev else "bump"
+        out.update(mode="bump" if retag else mode, release=str(release),
+                   **{name: str(wanted[name]) for name in _COMPONENTS})
+        pins = " + ".join(f"{name} {wanted[name]}" for name in _COMPONENTS)
         note = (f"mode={out['mode']}{' (retag)' if retag else ''}: "
-                f"engine {v} + codegen {v} + hpo {v} -> release v{v}; landed {landed}")
+                f"{pins} -> release v{release}; landed {landed}")
         return out, note
     mismatched = {}
     for name in missing:
@@ -267,7 +308,7 @@ def decide(component: str, version: str, prerelease_flag: str, prev_engine: str,
            prev_codegen: str, current_release: str, other_published: bool,
            image_exists: bool, force: bool, partner_latest: str = "", *, prev_hpo: str = "",
            partners_published: Optional[dict] = None, partners_latest: Optional[dict] = None,
-           candidate_exists: bool = False) -> tuple:
+           candidate_exists: bool = False, hpo_pair: str = "") -> tuple:
     """Return (outputs, note) for one upstream event; raise RuleError to refuse it.
 
     partner_latest is the other component's newest published version (semver,
@@ -275,6 +316,10 @@ def decide(component: str, version: str, prerelease_flag: str, prev_engine: str,
     event's version. From HPO_PAIRING_FROM, partners_published and partners_latest
     map component names to their publication facts. The original arguments and
     outputs are unchanged below the cutoff; hpo facts there are ignored.
+
+    hpo_pair is the engine and codegen version that an hpo release's tagged source
+    names (release_pipeline.py hpo-pair). An earlier one than the event's own must
+    already be proven released; without it the event asks for its own version.
     """
     v = parse(hpo_version(version, to_semver=True) if component == "hpo" else version)
     _component(component, v)
@@ -291,15 +336,18 @@ def decide(component: str, version: str, prerelease_flag: str, prev_engine: str,
     # exist. The scheduled finalizer, rather than another build, finishes it.
     image_exists = image_exists or candidate_exists
     landed_pair = ep.line == "pair" or cp.line == "pair"
-    hp = _triple_pin(ep, ep, cp, prev_hpo, "landed pins") \
+    hp = _triple_pin(None, ep, cp, prev_hpo, "landed pins") \
         if hpo_pairing(ep) or hpo_pairing(cp) else None
     if landed_pair and ep != cp:
         raise RuleError(f"landed pins engine {ep} + codegen {cp} break the pairing rule; "
                         "fix the latest release tag before releasing")
 
     if hpo_pairing(v):
+        named = parse(hpo_pair) if component == "hpo" and hpo_pair else None
+        if named is not None and not _on_pair(v, named):
+            raise RuleError(f"refusing hpo {v} with the pair engine {named} + codegen {named}: {_PAIR_RULE}")
         return _decide_triple(component, v, ep, cp, hp, cur, other_published,
-                              image_exists, partner_latest, partners_published, partners_latest)
+                              image_exists, partner_latest, partners_published, partners_latest, named)
 
     other = "codegen" if component == "engine" else "engine"
     moved = (v, cp) if component == "engine" else (ep, v)  # today's coupled bump
@@ -459,6 +507,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     p_decide.add_argument("--prev-engine", default="")
     p_decide.add_argument("--prev-codegen", default="")
     p_decide.add_argument("--prev-hpo", default="")
+    p_decide.add_argument("--hpo-pair", default="",
+                          help="the released pair that an hpo release's tagged source names")
     p_decide.add_argument("--current-release", required=True)
     p_decide.add_argument("--other-published", choices=["true", "false"], default="false")
     p_decide.add_argument("--image-exists", choices=["true", "false"], default="false")
@@ -506,7 +556,7 @@ def main(argv: Optional[List[str]] = None) -> int:
                                args.other_published == "true", args.image_exists == "true",
                                args.force == "true", args.partner_latest, prev_hpo=args.prev_hpo,
                                partners_published=published, partners_latest=latest,
-                               candidate_exists=args.candidate_exists == "true")
+                               candidate_exists=args.candidate_exists == "true", hpo_pair=args.hpo_pair)
             _emit(out)
             print(note, file=sys.stderr)
         else:

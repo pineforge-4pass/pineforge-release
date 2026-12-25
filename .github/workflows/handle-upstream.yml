@@ -123,6 +123,17 @@ jobs:
           VER: ${{ steps.in.outputs.version }}
         run: python3 scripts/release_pipeline.py producer "$COMPONENT" "$VER"
 
+      # Hpo's tagged source names the engine and codegen commits it was built with.
+      # An earlier released pair there means that hpo and the image go further
+      # alone; its own version is a full release, which waits for its partners.
+      - name: Read the pair of an hpo release
+        id: hpo-pair
+        if: steps.in.outputs.component == 'hpo'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VER: ${{ steps.in.outputs.version }}
+        run: python3 scripts/release_pipeline.py hpo-pair "$VER" >> "$GITHUB_OUTPUT"
+
       - name: Configure git identity
         run: |
           git config user.name  "github-actions[bot]"
@@ -260,6 +271,7 @@ jobs:
           ENGINE_LATEST: ${{ steps.partner.outputs.engine_latest }}
           CODEGEN_LATEST: ${{ steps.partner.outputs.codegen_latest }}
           HPO_LATEST: ${{ steps.partner.outputs.hpo_latest }}
+          HPO_PAIR: ${{ steps.hpo-pair.outputs.hpo_pair }}
           # Preserve the existing 0.x forced downgrade; no other event reads force.
           FORCE: ${{ steps.in.outputs.line == 'legacy' && steps.in.outputs.component != 'hpo' && github.event.client_payload.force || '' }}
         run: |
@@ -283,7 +295,7 @@ jobs:
             --component="$COMPONENT" --version="$VER" --prerelease-flag="${PAYLOAD_PRERELEASE:-}" \
             --prev-engine="$EPREV" --prev-codegen="$CPREV" --current-release="$ver" \
             --other-published="${PUBLISHED:-false}" --image-exists="$image" --candidate-exists="$candidate" --force="${FORCE:-}" \
-            --partner-latest="${PARTNER_LATEST:-}" --prev-hpo="${HPREV:-}" "${partners[@]}" | tee -a "$GITHUB_OUTPUT"
+            --partner-latest="${PARTNER_LATEST:-}" --prev-hpo="${HPREV:-}" --hpo-pair="${HPO_PAIR:-}" "${partners[@]}" | tee -a "$GITHUB_OUTPUT"
 
       - name: No-op
         if: steps.decide.outputs.mode == 'noop'

@@ -61,8 +61,8 @@ def content_record(path, raw=None, kind="file"):
 class TaggedEngineFixture(ProducerFixture):
     """Reuse ProducerFixture's exact endpoint fake for tagged content reads."""
 
-    def __init__(self, version=PARITY_CAPABILITY_FROM):
-        super().__init__(version)
+    def __init__(self, version=PARITY_CAPABILITY_FROM, hpo=None):
+        super().__init__(version, hpo)
         self.source_commit = self.commits["engine"]
         self.content_calls = 0
         self.fail_after = None
