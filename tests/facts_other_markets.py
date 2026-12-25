@@ -4,12 +4,44 @@ These helpers never call a production tally, renderer, percentage or exporter.
 Every number is the sum of the counts of the lane rows it stands for in the
 frozen fixture, so the aggregate is the old public numbers regrouped.
 """
+import atexit
 import copy
 import json
+import tempfile
 from pathlib import Path
 
 
 FROZEN = Path(__file__).resolve().parent / "fixtures/repo-descriptions-facts.json"
+_ACTIVE = tempfile.TemporaryDirectory(prefix="active-facts-")
+atexit.register(_ACTIVE.cleanup)
+
+
+def with_active_inventory(facts, corpus=308, closed=1015):
+    """Add the active inventory that belongs to these facts' own scoreboard.
+
+    The frozen fixtures are older than activeInventory. Its script counts differ
+    from the historical ones on purpose: a text shows which of the two it reads.
+    """
+    score = facts["scoreboard"]
+    baseline, population = score["provenance"]["baselineId"], score["populationSha256"]
+    facts["activeInventory"] = dict(
+        schema="pineforge/facts-active-inventory/v1",
+        source=f"Active population {population} pinned by baseline {baseline}.",
+        baselineId=baseline, populationSha256=population, engineCommit=score["engineCommit"],
+        corpusProbes=corpus, corpusScripts=corpus,
+        closedProbes=score["closedProbes"], closedScripts=closed,
+        hardProbes=0, hardScripts=0, otherMarketsProbes=0, otherMarketsScripts=0)
+    if "tvTradesCompared" in score:
+        facts["activeInventory"]["tvTrades"] = score["tvTradesCompared"]
+    return facts
+
+
+def active_file(path):
+    """A copy of a frozen fixture with its active inventory, for one test run."""
+    copied = Path(_ACTIVE.name) / path.name
+    copied.write_text(json.dumps(with_active_inventory(json.loads(path.read_text(encoding="utf-8")))),
+                      encoding="utf-8")
+    return copied
 
 
 def tiers(excellent=0, strong=0, moderate=0, weak=0, minimal=0, no_trades=0):
