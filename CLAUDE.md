@@ -5,7 +5,7 @@ AGENTS.md is this file's harness-neutral twin (same rules, same body). Keep the 
 ## What this repo is
 - The release hub: it composes the `pineforge-engine` static library and the `pineforge-codegen` transpiler (plus `pineforge-hpo` for the HPO image) into one image, `ghcr.io/pineforge-4pass/pineforge-release`: a PineScript v6 `.pine` file in, a deterministic backtest report out (README.md).
 - Engine, codegen and hpo are the producers: their release events reach `handle-upstream.yml`, which sets `VERSION` and pushes the tag. No upstream version is pinned in source.
-- From 1.0.0 engine `vX.Y.Z` and codegen `X.Y.Z` are one pair, and the release version is the pair version.
+- From 1.0.0 engine `vX.Y.Z` and codegen `X.Y.Z` are one pair. The release version is hpo's: the pair version, or a later patch of the same `X.Y` when hpo and the image go further alone.
 - `handle-upstream.yml` then starts `publish.yml` on `main` with that tag; a user with write access does it only after a failed start, for an older release or for a replay; `release-finalize.yml` then publishes the manifest and image tags and notifies the consumers (docs/release-chain.md).
 - It also holds the public facts store (`facts/facts.json`) and the Python rules, validators and tests for all of it.
 
@@ -53,13 +53,13 @@ A check's name is the job `name:` when set, else the job key. **REQUIRED** check
 | Trigger | Workflow: jobs | Does |
 |---|---|---|
 | `repository_dispatch` `engine-release`, `codegen-release`, `hpo-release` | `handle-upstream.yml`: `bump` | validates the event and the producer's artifacts, applies the pairing rule, bumps `VERSION`, syncs the harness, pushes the tag |
-| dispatch on `main`, input `tag` | `publish.yml`: `tag-guard`, `prepare`, `publish`, `notify-consumers`, `failure-report` | guards the tag; reuses a stored verified candidate, else builds both architectures, checks the Debian source mirror, runs `release_smoke.py` on both child digests and stores a draft candidate; calls `release-finalize.yml` |
+| dispatch on `main`, input `tag` | `publish.yml`: `tag-guard`, `prepare`, `arm64-cache`, `publish`, `notify-consumers`, `failure-report` | guards the tag; reuses a stored verified candidate, else calls `image-cache-arm64.yml` and builds both architectures, checks the Debian source mirror, runs `release_smoke.py` on both child digests and stores a draft candidate; calls `release-finalize.yml` |
 | `workflow_call`, dispatch (`tag`), push to `main` on `facts/facts.json`, cron `3 * * * *` | `release-finalize.yml`: `finalize`, `release-attempt-cleanup`, `notify-consumers`, `report-compute-configuration-error` | binds packages and measured facts; publishes manifest and tags; sends `pineforge-release` to consumers |
 | `repository_dispatch` `pineforge-release-status`, dispatch, cron `1,31 * * * *` | `release-receipts.yml`: `plan`, `verify` | validates consumer receipts |
 | dispatch, cron `11 * * * *` | `release-reconcile.yml`: `producers` | replays missed stable producer events |
 | push to `main` on `facts/facts.json`, dispatch (`dry_run`), cron `7 3 * * *` | `facts-fanout.yml`: `web`, `license` | validates facts, signals consumers (dry run unless enabled) |
 | push to `main` on `facts/**`, `scripts/repo_descriptions.py`, `scripts/facts_*.py`, `tests/test_repo_descriptions.py`, `tests/test_facts_*.py`, `.github/workflows/facts-descriptions.yml`; dispatch (`dry_run`); cron `17 3 * * *` | `facts-descriptions.yml`: `descriptions` | reconciles public repository descriptions (dry run unless enabled) |
-| dispatch on `main`, input `tag` | `image-cache-arm64.yml`: `fill` | builds the arm64 half of the image on an arm64 machine into the cache that `publish.yml` reads; pushes nothing |
+| called by `publish.yml`; dispatch on `main`, input `tag` | `image-cache-arm64.yml`: `fill` | builds the arm64 half of the image on an arm64 machine into the cache that `publish.yml` reads; pushes nothing |
 | dispatch only | `release-rollback.yml` `restore`; `release-redeliver.yml` `redeliver` | restore aliases of a rejected release; repair one consumer's delivery |
 
 ### b. Local-only checks (not run by CI)

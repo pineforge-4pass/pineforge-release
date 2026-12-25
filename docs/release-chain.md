@@ -2,7 +2,8 @@
 
 This implements briefs 1 (hub reconciliation) and 2 of the 2026-10-16 release
 chain design. Engine/codegen/HPO remain the producers. `release_pair.py` remains
-the authority for semver order, lockstep and the HPO `1.6.0-rc.1` cutoff. The
+the authority for semver order, lockstep, HPO's later patches on a released pair
+and the HPO `1.6.0-rc.1` cutoff. The
 hub does not create producer versions or consumer commits, merge consumer PRs,
 or deploy consumers.
 
@@ -69,7 +70,10 @@ Tag pushes, release events and `workflow_run` do not start publication.
 prerelease is a JSON boolean, and a supplied run ID is a positive JSON integer.
 HPO accepts semver or PEP 440; HPO release tags/assets use PEP 440. Each event's
 own published artifacts are verified before the existing partner/pair decision.
-Incomplete lockstep waits. Invalid flags, source mismatches, authentication,
+Incomplete lockstep waits. An HPO event also reads the two gitlinks in HPO's
+tagged source, which name the engine and codegen commits it was built with. When
+these are the tags of an earlier patch of the same X.Y, HPO and the image go
+further alone on that pair. Invalid flags, source mismatches, authentication,
 rate limits and transport failures fail visibly.
 
 `release-reconcile.yml` wakes hourly or manually. It paginates the
@@ -138,13 +142,14 @@ network. Installed codegen/HPO bytes and HPO catalogs must match checked package
 bytes. HPO wheel and native sdist digests are supplied to the Docker builds.
 The sdist's CMake/native and Python files must agree with the HPO source tag.
 
-`publish.yml` compiles the arm64 half under emulation on an x86-64 machine, which
-takes many times longer. `image-cache-arm64.yml` builds the same target of the same
-tag with the same arguments on GitHub's arm64 machine, into the build cache that
-`publish.yml` reads. It logs in nowhere, pushes no image and writes no release.
-Start it by hand on `main` with the tag, ahead of `publish.yml`: a publication that
-already builds its arm64 half has read the cache before. The layers behind the step
-that reads the whole build folder run again in every publication.
+`publish.yml` makes both halves of the image on one x86-64 machine, where the arm64
+half would compile under emulation, many times slower. So it first calls
+`image-cache-arm64.yml` and waits for it: that job builds the same target of the
+same tag with the same arguments on GitHub's arm64 machine, into the build cache
+that `publish` reads. It logs in nowhere, pushes no image and writes no release. If
+it fails or is stopped, nothing is built or finalized; re-run the failed jobs. The layers behind
+the step that reads the whole build folder run again in every publication. Started
+by hand on `main`, the same workflow fills the cache for an existing tag.
 
 The checked candidate is attached to a draft GitHub release. Candidate lookup
 uses the paginated releases list matched by `tag_name`, with a token that has
@@ -161,8 +166,10 @@ and on manual replay. It never rebuilds a stored verified candidate. It requires
   archive digest, and source agreement across npm/PyPI/tagged source.
 - When HPO is included: wheel, sdist and both failure catalogs, with matching
   versions, hashes, package/native sources and tagged commits.
-- For stable releases, a schema/semantically valid `facts.releases[release_version]` with nonempty
-  measured evidence and engine/codegen commits equal to the candidate's sources.
+- For stable releases, a schema/semantically valid `facts.releases[<engine version>]` with nonempty
+  measured evidence and engine/codegen commits equal to the candidate's sources. The numbers
+  belong to the engine and codegen: a release with a later HPO binds its pair's entry, and the
+  manifest's `facts.release_key` names it.
   The active scoreboard is never substituted for the stable release mapping.
 
 Active and released scoreboards may include optional `otherMarkets`, containing
@@ -173,7 +180,7 @@ with hard probes and may be null while `otherMarkets` holds hard probes.
 **Prerelease rule:** prereleases skip the per-release measured facts requirement.
 They bind the SHA-256 and commit of schema/semantically validated `main` facts;
 they do not wait for `facts.releases["X.Y.Z-rc.N"]`. The ready event still carries
-`facts.release_key = release_version`; for a prerelease that key may be absent.
+`facts.release_key`, the engine's version; for a prerelease that key may be absent.
 When absent, consumers must use the pinned snapshot's exact bytes; newer facts
 retention is allowed only when a measured target entry exists and is identical.
 All package, source, digest and architecture/runtime gates still apply. Stable

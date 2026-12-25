@@ -26,6 +26,8 @@ from release_contract import (COMMIT, Invalid, Pending, canonical, decode,
 PRODUCERS = {"engine": "pineforge-4pass/pineforge-engine",
              "codegen": "pineforge-4pass/pineforge-codegen-oss",
              "hpo": "pineforge-4pass/pineforge-hpo"}
+# The commits an hpo release was built and tested with, as gitlinks in its own tagged source.
+HPO_LINKS = {"engine": "external/pineforge-engine", "codegen": "external/pineforge-codegen-oss"}
 # Engine releases carry no macOS archive from 1.8.0.
 ENGINE_LINUX_ONLY_FROM = pair.parse("1.8.0")
 REPO_ROOT = Path(__file__).resolve().parent.parent
@@ -44,6 +46,10 @@ class TransportError(RequestError):
 
 class ArtifactNotFound(Pending):
     """An HTTP 404, distinct from a pending prerequisite."""
+
+
+class PairRefused(Invalid):
+    """An hpo release names a pair it can't go with. The message holds only versions and commit IDs."""
 
 
 class _TransientRequestError(RequestError):
@@ -346,6 +352,46 @@ def producer(client, component, version):
     source_matches(client, component, commit, sources, native)
     inventory.update({name: sha256(raw) for name, raw in sources.items()})
     return pin, inventory
+
+
+def hpo_pair(client, hpo):
+    """The engine and codegen version an hpo release goes with, read from its tagged source.
+
+    Its two gitlinks name the commits it was built and tested with. In a full
+    release their VERSION is hpo's own, released yet or not: the pairing rule
+    waits for what is missing. An earlier version means that hpo and the image
+    go further alone, and then both commits have to be the tags of that
+    released pair.
+    """
+    v = pair.parse(pair.hpo_version(str(hpo), to_semver=True))
+    _, commit = release(client, "hpo", str(v))
+    tree = client.api(f"repos/{PRODUCERS['hpo']}/git/trees/{commit}?recursive=1")
+    require(not tree.get("truncated"), "source tree inventory truncated")
+    links = {row["path"]: row["sha"] for row in tree["tree"] if row["type"] == "commit"}
+    named, commits = {}, {}
+    for role, path in HPO_LINKS.items():
+        commits[role] = match(COMMIT, links.get(path))
+        text = client.file(PRODUCERS[role], commits[role], "VERSION").decode("ascii").strip()
+        named[role] = pair.parse(pair.hpo_version(text, to_semver=True))
+    e, c = named["engine"], named["codegen"]
+    # The three refusals below hold only versions and commit IDs, so the workflow may print them.
+    if e != c:
+        raise PairRefused(f"hpo {v} names engine {e} at {commits['engine']} and codegen {c} at "
+                          f"{commits['codegen']}; both have to be one pair")
+    if e == v:
+        return e
+    try:
+        pair.check(str(v), str(e), str(c), hpo=str(v))
+    except pair.RuleError as error:
+        raise PairRefused(str(error)) from None
+    for role, link in commits.items():
+        try:
+            _, tagged = release(client, role, str(e))
+        except Pending:
+            raise PairRefused(f"hpo {v} names {role} {e} at {link}, which is not released") from None
+        if tagged != link:
+            raise PairRefused(f"hpo {v} names {role} {e} at {link}, but its tag v{e} is {tagged}")
+    return e
 
 
 def npm(client, pin, inventory):

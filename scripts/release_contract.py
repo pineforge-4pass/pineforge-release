@@ -205,7 +205,8 @@ def validate(manifest):
     keys(facts, ("commit", "path", "sha256", "release_key"))
     match(COMMIT, facts["commit"])
     match(SHA, facts["sha256"])
-    require(facts["path"] == "facts/facts.json" and facts["release_key"] == str(v), "unexpected facts identity")
+    # The measured numbers belong to the pair, whichever hpo the image carries.
+    require(facts["path"] == "facts/facts.json" and facts["release_key"] == e["version"], "unexpected facts identity")
     return manifest
 
 
@@ -315,6 +316,8 @@ def bind_facts(raw, commit, release, versions):
     # validated main snapshot bytes, without substituting them for stable proof.
     if version(release).prerelease:
         return {"commit": commit, "path": "facts/facts.json", "sha256": sha256(raw), "release_key": release}
+    # Engine and codegen are what is measured: an image with a later hpo binds its pair's entry.
+    release = versions["engine"]["version"]
     entry = facts["releases"].get(release)
     if entry is None:
         raise Pending("measured immutable release facts unavailable")
