@@ -3566,6 +3566,7 @@ class PrTierWorkflowTest(unittest.TestCase):
         "facts-descriptions.yml": {"descriptions": "ubuntu-latest"},
         "facts-fanout.yml": {"web": "ubuntu-latest", "license": "ubuntu-latest"},
         "handle-upstream.yml": {"bump": "ubuntu-latest"},
+        "image-cache-arm64.yml": {"fill": "ubuntu-24.04-arm"},
         "publish.yml": {"tag-guard": "ubuntu-latest", "prepare": "ubuntu-latest",
                         "publish": "ubuntu-latest", "notify-consumers": None,
                         "failure-report": "ubuntu-latest"},
