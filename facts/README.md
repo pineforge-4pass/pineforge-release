@@ -121,10 +121,12 @@ language/ABI standard names; it is not a quantity store.
 
 The engine description reports the current graded total and its breakdown:
 excellent, strong, and below strong, including zero counts. Its parenthesized
-open-corpus strategy and closed-test script counts are **historical inventory**
-from `inventory`, not the current graded-probe denominator. Corpus copy names
-the historical source release separately from current graded probes. Advancing
-the scoreboard never refills inventory or changes a released scoreboard.
+open-corpus strategy and closed-test script counts are those of `activeInventory`,
+the population that the scoreboard grades; they are not the graded-probe
+denominator. Facts without `activeInventory` give no text: the run fails and the
+published descriptions stay as they are. Corpus copy names the current graded
+corpus probes alone. Advancing the scoreboard never refills `inventory` or changes
+a released scoreboard.
 
 The three grade counts must sum to `scoreboard.graded`. Inconsistent facts are
 refused before output or live API calls. GitHub owner/repository identities compare

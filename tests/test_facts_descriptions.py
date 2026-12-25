@@ -14,11 +14,11 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
-from facts_other_markets import aggregate_facts, description_facts
+from facts_other_markets import active_file, aggregate_facts, description_facts, with_active_inventory
 
 ROOT = Path(__file__).resolve().parents[1]
 HUB = "pineforge-4pass/pineforge-release"
-FACTS = ROOT / "tests/fixtures/repo-descriptions-facts.json"
+FACTS = active_file(ROOT / "tests/fixtures/repo-descriptions-facts.json")
 POLICY = ROOT / "facts/repo-descriptions.json"
 
 
@@ -305,7 +305,7 @@ class DescriptionsCLI(unittest.TestCase):
     def test_prepare_uses_current_main_bytes_instead_of_stale_checkout(self):
         facts = json.loads(FACTS.read_text())
         facts["scoreboard"] = copy.deepcopy(facts["releases"]["1.3.0"]["scoreboard"])
-        raw = json.dumps(facts).encode()
+        raw = json.dumps(with_active_inventory(facts)).encode()
         self.files["facts/facts.json"] = raw
         source = self.prepare()
         self.assertEqual(source["facts_sha256"], hashlib.sha256(raw).hexdigest())
@@ -318,7 +318,7 @@ class DescriptionsCLI(unittest.TestCase):
         self.assertEqual(self.patch_count, 0)
 
     def test_aggregate_source_prepares_and_reconciles_with_complete_totals(self):
-        raw = json.dumps(aggregate_facts()).encode()
+        raw = json.dumps(with_active_inventory(aggregate_facts())).encode()
         self.files["facts/facts.json"] = raw
         source = self.prepare()
         self.assertEqual(source["facts_sha256"], hashlib.sha256(raw).hexdigest())

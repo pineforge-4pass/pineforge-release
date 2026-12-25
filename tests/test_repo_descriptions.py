@@ -15,12 +15,12 @@ from datetime import date, timedelta
 from decimal import Decimal, ROUND_HALF_UP
 from pathlib import Path
 
-from facts_other_markets import description_facts, tiers
+from facts_other_markets import active_file, description_facts, tiers, with_active_inventory
 
 REPO = Path(__file__).resolve().parent.parent
 SCRIPT = REPO / "scripts" / "repo_descriptions.py"
-FROZEN_FACTS = REPO / "tests" / "fixtures" / "repo-descriptions-facts.json"
-OWNER_ACCEPTED = FROZEN_FACTS.with_name("facts-owner-accepted.json")
+FROZEN_FACTS = active_file(REPO / "tests" / "fixtures" / "repo-descriptions-facts.json")
+OWNER_ACCEPTED = active_file(REPO / "tests" / "fixtures" / "facts-owner-accepted.json")
 FACTS = FROZEN_FACTS
 POLICY = REPO / "facts" / "repo-descriptions.json"
 
@@ -65,7 +65,7 @@ def advance_current(facts, delta):
                        f'{provenance["snapshotSha256"]}; private evidence sha256:'
                        f'{provenance["privateEvidenceSha256"]}.')
     percentages(score)
-    return facts
+    return with_active_inventory(facts)
 
 
 class DescriptionCLI(unittest.TestCase):
@@ -111,7 +111,7 @@ class DescriptionCLI(unittest.TestCase):
         for field in ("id", "date", "source", "provenance", "snapshotSha256", "populationSha256",
                       "engineCommit", "codegenCommit"):
             facts["scoreboard"][field] = exported[field]
-        path = self.document("cited.json", facts)
+        path = self.document("cited.json", with_active_inventory(facts))
         rendered = self.render(facts=path)
         self.assertEqual(rendered["facts_sha256"], hashlib.sha256(path.read_bytes()).hexdigest())
         self.assertEqual(rendered["repositories"], self.render()["repositories"])
@@ -119,12 +119,12 @@ class DescriptionCLI(unittest.TestCase):
     def test_engine_description_reports_the_exported_grades(self):
         rows = self.render(facts=OWNER_ACCEPTED)["repositories"]
         engine = next(row for row in rows if row["role"] == "engine")
-        self.assert_engine_description(engine["expected"], 309, 741,
+        self.assert_engine_description(engine["expected"], 308, 1015,
                                       "7,993 graded probes: 7,951 excellent, 40 strong, 2 below strong")
 
     def test_real_canonical_snapshot_and_complete_manifest(self):
         facts = json.loads(FACTS.read_text(encoding="utf-8"))
-        score, inventory = facts["scoreboard"], facts["inventory"]
+        score, inventory = facts["scoreboard"], facts["activeInventory"]
         document = self.render()
         self.assertEqual(document["facts_sha256"], hashlib.sha256(FACTS.read_bytes()).hexdigest())
         rows = {row["role"]: row for row in document["repositories"]}
@@ -132,14 +132,16 @@ class DescriptionCLI(unittest.TestCase):
         self.assertEqual(rows["hpo"]["disposition"], "managed")
         self.assert_engine_description(rows["engine"]["expected"], inventory["corpusScripts"],
                                       inventory["closedScripts"], grade_summary(score))
-        self.assertIn(f'Historical script inventory ({inventory["sourceRelease"]}): '
-                      f'{inventory["corpusScripts"]:,} scripts', rows["corpus"]["expected"])
+        self.assertNotIn("istorical", rows["corpus"]["expected"])
+        self.assertNotEqual((inventory["corpusScripts"], inventory["closedScripts"]),
+                            (facts["inventory"]["corpusScripts"], facts["inventory"]["closedScripts"]),
+                            "the two inventories must differ here, or the text could name either")
         corpus = score["scopes"]["corpus"]
         self.assertIn(f'{corpus["excellent"]:,}/{corpus["graded"]:,} excellent probes',
                       rows["corpus"]["expected"])
         self.assertIn("PineForge Source License 1.2", rows["codegen-oss"]["expected"])
         self.assertEqual(set(rows["engine"]["tokens"]),
-                         {"inventory.corpusScripts", "inventory.closedScripts", "scoreboard.graded",
+                         {"activeInventory.corpusScripts", "activeInventory.closedScripts", "scoreboard.graded",
                           "scoreboard.excellent", "scoreboard.strong", "scoreboard.belowStrong"})
         for row in rows.values():
             for source in row["license_sources"]:
@@ -147,13 +149,13 @@ class DescriptionCLI(unittest.TestCase):
         self.assertEqual(self.invoke("render").stdout, self.invoke("render").stdout)
 
     def test_frozen_snapshot_has_exact_golden_prose(self):
-        # This file is deliberately frozen; canonical promotions must not refresh it.
+        # The fixture is deliberately frozen; canonical promotions must not refresh it.
         rows = {row["role"]: row for row in self.render(facts=FROZEN_FACTS)["repositories"]}
-        self.assert_engine_description(rows["engine"]["expected"], 309, 741,
+        self.assert_engine_description(rows["engine"]["expected"], 308, 1015,
                                       "7,989 graded probes: 7,983 excellent, 6 strong, 0 below strong")
         self.assertEqual(rows["corpus"]["expected"],
                          "Open Pine Script reference corpus and TradingView trade traces. Current graded corpus: "
-                         "309/309 excellent probes. Historical script inventory (1.0.1): 309 scripts. Apache-2.0.")
+                         "309/309 excellent probes. Apache-2.0.")
         policy = self.policy(lambda value: value["repositories"][0].update(
             template="Release probes: {{facts:releases.1.0.1.scoreboard.graded|int}}; "
                      "current: {{facts:scoreboard.graded|int}}; date: {{facts:scoreboard.date|text}}; "
@@ -164,7 +166,7 @@ class DescriptionCLI(unittest.TestCase):
 
     def test_aggregate_descriptions_use_full_totals_even_without_named_pairs(self):
         for named in (True, False):
-            facts = description_facts()
+            facts = with_active_inventory(description_facts())
             if not named:
                 for score in (facts["scoreboard"], facts["releases"]["1.0.1"]["scoreboard"]):
                     score["pairs"] = []
@@ -176,7 +178,7 @@ class DescriptionCLI(unittest.TestCase):
             with self.subTest(named=named):
                 document = self.render(facts=self.document("aggregate.json", facts))
                 rows = {row["role"]: row for row in document["repositories"]}
-                self.assert_engine_description(rows["engine"]["expected"], 4, 7,
+                self.assert_engine_description(rows["engine"]["expected"], 308, 1015,
                                               "10 graded probes: 6 excellent, 4 strong, 0 below strong")
                 self.assertIn("2/3 excellent probes", rows["corpus"]["expected"])
 
@@ -202,8 +204,8 @@ class DescriptionCLI(unittest.TestCase):
                     self.assertNotEqual(score[field], previous["scoreboard"][field])
                 future = self.document("future.json", facts)
                 rows = {row["role"]: row for row in self.render(facts=future)["repositories"]}
-                self.assert_engine_description(rows["engine"]["expected"], inventory["corpusScripts"],
-                                              inventory["closedScripts"], grade_summary(score))
+                self.assert_engine_description(rows["engine"]["expected"], facts["activeInventory"]["corpusScripts"],
+                                              facts["activeInventory"]["closedScripts"], grade_summary(score))
                 engine = self.render(facts=future, policy=policy)["repositories"][0]
                 self.assertEqual(engine["expected"],
                                  f'Release probes: {canonical["releases"][release]["scoreboard"]["graded"]}; '
@@ -231,7 +233,7 @@ class DescriptionCLI(unittest.TestCase):
                 percentages(score)
                 rows = self.render(facts=self.document("grades.json", facts))["repositories"]
                 engine = next(row for row in rows if row["role"] == "engine")
-                self.assert_engine_description(engine["expected"], 309, 741, expected)
+                self.assert_engine_description(engine["expected"], 308, 1015, expected)
 
     def test_inconsistent_grade_totals_fail_before_output_or_live_reads(self):
         executable, env, _ = self.fake_gh()
@@ -248,23 +250,19 @@ class DescriptionCLI(unittest.TestCase):
                     self.assertIn("all-graded tier sum differs", result.stderr)
         self.assertFalse((self.root / "api-calls.jsonl").exists())
 
-    def test_changed_historical_tokens_are_read_not_hardcoded(self):
-        facts = json.loads(FROZEN_FACTS.read_text(encoding="utf-8"))
-        facts["inventory"].update(corpusScripts=1309, communityScripts=1680, closedScripts=1741)
-        historic = facts["releases"][facts["inventory"]["sourceRelease"]]["scoreboard"]
-        added = facts["inventory"]["corpusScripts"] - historic["corpusProbes"]
-        historic["population"] += added
-        historic["corpusProbes"] += added
-        for group in (historic, historic["scopes"]["corpus"], historic["pairs"][0], historic["hardLane"]):
-            group["graded"] += added
-            group["excellent"] += added
-            group["tiers"]["excellent"] += added
-        for lane in (historic["pairs"][0], historic["hardLane"]):
-            lane["corpusProbes"] += added
-            lane["hardProbes"] += added
-        percentages(historic)
+    def test_changed_active_inventory_tokens_are_read_not_hardcoded(self):
+        facts = with_active_inventory(json.loads(FROZEN_FACTS.read_text(encoding="utf-8")),
+                                      corpus=1309, closed=1741)
         engine = self.render(facts=self.document("inventory.json", facts))["repositories"][0]
         self.assertIn("1,309 open-corpus strategies, 1,741 closed-test scripts", engine["expected"])
+
+    def test_facts_without_an_active_inventory_give_no_text(self):
+        facts = json.loads(FROZEN_FACTS.read_text(encoding="utf-8"))
+        del facts["activeInventory"]
+        result = self.invoke("render", facts=self.document("no-active-inventory.json", facts))
+        self.assertEqual(result.returncode, 2, result.stdout)
+        self.assertEqual(result.stdout, "")
+        self.assertIn("unknown or missing facts token: activeInventory.corpusScripts", result.stderr)
 
     def test_missing_unknown_and_unresolved_tokens_fail_without_partial_commands(self):
         for template in ["{{facts:scoreboard.unknown|int}}", "{{facts:inventory|text}}",
