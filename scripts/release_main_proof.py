@@ -237,7 +237,8 @@ def require_delivery(checker, tag):
 
     store = pipeline.Store(checker.client)
     row = store.get(tag)
-    insist(not row["draft"] and not any(asset["name"] == "release-rejected.json" for asset in row["assets"]),
+    insist(not row["draft"] and pipeline.REJECTED not in store.broken(row)
+           and not any(asset["name"] == pipeline.REJECTED for asset in row["assets"]),
            "main proof delivery source is not published")
     raw = store.read(row, ASSET)
     insist(raw is not None, "main proof delivery manifest is missing")
@@ -257,9 +258,7 @@ def finalize(checker, tag, output):
     import release_pipeline as pipeline
 
     client = checker.client
-    pages = pipeline.Store(client)
-    pages.mends = True
-    store = GuardedStore(pages, checker)
+    store = GuardedStore(pipeline.Store(client), checker)
     # Keep the existing per-release reconciliation, alias, reservation and
     # consumer policy code. Guarded reads also cover the empty-tag sweep.
     pipeline.finalize_all(client, store, pipeline.Registry(), tag, output)

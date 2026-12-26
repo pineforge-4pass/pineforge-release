@@ -149,7 +149,13 @@ class MemoryStore:
     def get(self, tag):
         return pipeline.Store(self).get(tag)
 
+    def broken(self, row):
+        return {}  # no upload breaks off here; tests/test_release_half_upload.py has them
+
     def pages(self, route):
+        for row in self.rows.values():
+            if route == f"repos/{contract.HUB}/releases/{row['id']}/assets":
+                return copy.deepcopy(row["assets"])
         if route != f"repos/{contract.HUB}/releases":
             raise AssertionError("unmodeled paginated hub route " + route)
         return self.releases()
@@ -1729,7 +1735,8 @@ class DispatchTests(unittest.TestCase):
                 result = pipeline.main()
             written = output.read_bytes() if output.exists() else None
             self.assertEqual(clients.call_args_list, [unittest.mock.call(), unittest.mock.call(token="")])
-        return result, sender, written, fetch.call_args_list, scan.call_args_list
+        scans = [call for call in scan.call_args_list if call.args == (f"repos/{contract.HUB}/releases",)]
+        return result, sender, written, fetch.call_args_list, scans
 
     def test_application_dispatch_preserves_release_ready_v1_without_an_opt_in(self):
         """Mutation: map application to release-pair before its receiver is ready."""
@@ -3342,7 +3349,7 @@ class ImmutableAssetTests(unittest.TestCase):
         class Store(pipeline.Store):
             def __init__(self):
                 self.raw = None
-                self.client = self
+                self.client, self.seen = self, {}
 
             def read(self, row, name):
                 return self.raw

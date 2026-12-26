@@ -13,6 +13,7 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+from http.client import HTTPException
 from pathlib import Path
 from urllib.parse import quote
 
@@ -30,19 +31,18 @@ from release_contract import (ASSET, CANDIDATE, COMMIT, DELIVERY_ONLY, EVENT_TYP
 FACTS_RECEIPTS_TAG = "facts-receipts"
 REJECTED = "release-rejected.json"
 BEFORE = "release-aliases-before.json"
-# GitHub's own word for the empty name that an upload can leave behind when it breaks off. "It can be safely
-# deleted" (docs.github.com/en/rest/releases/assets), and until then it refuses another upload of that name.
-HALF = "starter"
 
 
 def passes_half(name):
-    """Whether a job that mends takes half a file of this name for none: only of what it lays itself.
+    """Whether a release goes on although the upload of this file broke off.
 
-    Any other file says that something has happened in another job: a candidate is built, a consumer has accepted.
-    Read as missing, the same release could be sent again. tests/test_release_half_upload.py goes through the names.
+    What the finishing job lays itself, it lays anew; the next receipts run does so with a consumer's receipt. Half a
+    note that a consumer has been sent to stops that one delivery (`half_note`). Of any other name nobody here can
+    say what is missing, so each one is listed: a new note stops its release until it stands here, too.
+    tests/test_release_half_upload.py goes through the names.
     """
-    return name in (ASSET, BEFORE, REJECTED, "release-ready.json") or name.startswith(
-        ("release-status-", "delivery-attempt-", "delivery-failed-"))
+    return name in (ASSET, BEFORE, "release-ready.json", *(f"delivery-{role}.json" for role in ROLES)) or name.startswith(
+        ("release-status-", "delivery-attempt-", "delivery-failed-", "delivery-redelivered-", "consumer-"))
 
 
 COMPLETE_STATES = ("verified", "skipped_by_policy", "superseded", "delivered")
@@ -61,6 +61,12 @@ DELIVERY_BACKOFF_MINUTES = (15, 60, 15)
 PUBLISH_START_GRACE_MINUTES = 30
 
 
+def refusal(text):
+    """An error that the log names, also where the job goes on with the next release."""
+    print("::error::" + text, file=sys.stderr)
+    return Invalid(text)
+
+
 def now():
     return dt.datetime.now(dt.timezone.utc).isoformat(timespec="seconds").replace("+00:00", "Z")
 
@@ -70,13 +76,27 @@ def age_minutes(timestamp):
 
 
 class Store:
-    # Set by the job that finishes a release and by the one that takes it back: an upload that broke off doesn't stop
-    # them. What it left behind counts as not there, and `put` lays the whole file in its place. For any other job
-    # such a file stays an error.
-    mends = False
-
     def __init__(self, client):
-        self.client, self.told = client, set()
+        self.client, self.seen = client, {}
+
+    def broken(self, release):
+        """The files of this release whose upload didn't come to its end, by name: the one place that asks for them.
+
+        GitHub names such a file neither in the release nor in the list of releases, only in the list of the release's
+        own files. Whoever decides about a release asks here first, one request for each release that a job handles.
+        Without the whole answer nothing is decided: a file is "not there" only when that list doesn't have it either.
+        """
+        if release["id"] not in self.seen:
+            try:
+                files = self.client.pages(f"repos/{HUB}/releases/{release['id']}/assets")
+            except (Pending, ValueError, HTTPException) as error:
+                raise refusal(f"{release['tag_name']}: GitHub didn't give the whole list of its files ({error}), "
+                              "so nothing is done with this release") from error
+            self.seen[release["id"]] = {asset["name"]: asset for asset in files if asset["state"] != "uploaded"}
+            for name, asset in self.seen[release["id"]].items():
+                print(f"::warning::{release['tag_name']}: the upload of {name} (file {asset['id']}) broke off, or it still "
+                      "runs", file=sys.stderr)
+        return self.seen[release["id"]]
 
     def get(self, tag):
         version(tag.removeprefix("v"))
@@ -89,13 +109,7 @@ class Store:
         return found[0]
 
     def releases(self):
-        rows = self.client.pages(f"repos/{HUB}/releases")
-        if self.mends:
-            # The mark stays in the list, because it counts by its name.
-            for row in rows:
-                row["assets"] = [asset for asset in row["assets"] if asset["state"] != HALF
-                                 or asset["name"] == REJECTED or not passes_half(asset["name"])]
-        return rows
+        return self.client.pages(f"repos/{HUB}/releases")
 
     def facts(self):
         """Private audit bucket, independent of any product version or event."""
@@ -116,23 +130,11 @@ class Store:
         require(len(found) <= 1, "invalid hub asset metadata")
         return found[0] if found else None
 
-    def half(self, release, name):
-        """What an upload of this name left behind when it broke off, or None. Only a job that mends asks."""
-        asset = self._asset(release, name) if self.mends and passes_half(name) else None
-        return asset if asset is not None and asset["state"] == HALF else None
-
     def read(self, release, name):
         asset = self._asset(release, name)
         if asset is None:
-            return None
-        if self.mends and passes_half(name) and asset["state"] == HALF:
-            if asset["id"] not in self.told:
-                self.told.add(asset["id"])
-                print(f"::warning::{release['tag_name']}: the upload of {name} (asset {asset['id']}) broke off, it holds "
-                      "nothing; " + ("the release counts as rejected all the same" if name == REJECTED
-                                     else "it counts as not there"), file=sys.stderr)
-            # Whoever began to lay the mark wanted the release stopped, so it counts by its name, as for each other reader.
-            return b"" if name == REJECTED else None
+            # Whoever began to lay the mark wanted the release stopped.
+            return b"" if name == REJECTED and name in self.seen.get(release["id"], {}) else None
         require(asset["state"] == "uploaded", "invalid hub asset metadata")
         raw = self.client.request(f"https://api.github.com/repos/{HUB}/releases/assets/{asset['id']}",
                                   github=True, accept="application/octet-stream")
@@ -141,19 +143,20 @@ class Store:
         return raw
 
     def _clear(self, release, half):
-        """Delete the empty name that a broken upload left on this release. Looked at once more by its number in the
-        same second: a file that is whole by now stays, and `put` compares it."""
+        """Delete what a broken upload left on this release. GitHub mostly lets a whole file take its place, but not
+        always. Looked at once more by its number in the same second: a file that is whole by now stays, and `put`
+        compares it."""
         route = f"repos/{HUB}/releases/assets/{half['id']}"
         asset = self.client.api(route)
-        if asset["name"] == half["name"] and asset["state"] == HALF:
+        if asset["name"] == half["name"] and asset["state"] == "starter":  # GitHub's own word for it
             self.client.api(route, method="DELETE")
-            print(f"::warning::{release['tag_name']}: deleted what the broken upload of {half['name']} (asset "
+            print(f"::warning::{release['tag_name']}: deleted what the broken upload of {half['name']} (file "
                   f"{half['id']}) had left; the whole file takes its place", file=sys.stderr)
 
     def put(self, release, name, raw):
         """Never overwrite/delete a whole asset. Replay must preserve its exact bytes."""
         match(r"[A-Za-z0-9_.-]+\.json", name)
-        half = self.half(release, name)
+        half = self.seen.get(release["id"], {}).pop(name, None)
         if half is not None:
             self._clear(release, half)
         previous = self.read(release, name)
@@ -327,8 +330,16 @@ def release_superseded(event, rows):
 
 def finalize(client, store, registry, row):
     """No image rebuild and no alias or fan-out until every ready prerequisite exists."""
+    broken = store.broken(row)
     if store.read(row, "release-rejected.json") is not None:
+        if REJECTED in broken:
+            print(f"::warning::{row['tag_name']}: somebody has begun to stop this release, so it counts as rejected; "
+                  "start the rollback again, it lays the whole mark", file=sys.stderr)
         return None
+    unknown = [f"{name} (file {asset['id']})" for name, asset in broken.items() if not passes_half(name)]
+    if unknown:
+        raise refusal(f"{row['tag_name']}: nothing is done with this release until the upload of "
+                      + ", ".join(unknown) + " is whole or deleted")
     candidate_raw = store.read(row, CANDIDATE)
     if candidate_raw is None:
         return None  # historical release; never invent readiness for it
@@ -669,6 +680,16 @@ def _attempt_released(row, store, event, role, reservation):
                for name, run_attempt in names)
 
 
+def half_note(store, row, role):
+    """Why nothing is sent to this consumer again, or "". The note of a delivery to it broke off: it has been sent to,
+    and only the consumer can say whether the release has arrived."""
+    for name, asset in store.broken(row).items():
+        if name == f"delivery-{role}.json" or name.startswith(f"delivery-redelivered-{role}-"):
+            return (f"the note of a delivery to it broke off (file {asset['id']}); look there whether the release has "
+                    "arrived, and start release-redeliver.yml if it hasn't")
+    return ""
+
+
 def plan_delivery(store, row, event, role):
     """Reserve at most three deliveries; accepted transport never retries."""
     if store.read(row, f"delivery-{role}.json") is not None:
@@ -700,6 +721,11 @@ def plan_delivery(store, row, event, role):
             and len(attempts) <= len(DELIVERY_BACKOFF_MINUTES), "invalid delivery attempt history")
     if attempts and age_minutes(attempts[-1]["timestamp"]) < DELIVERY_BACKOFF_MINUTES[len(attempts) - 1]:
         return None, False
+    # Only now: during that pause the note may still be on its way.
+    half = half_note(store, row, role)
+    if half:
+        print(f"::warning::{row['tag_name']}: nothing is sent to {role} again: {half}", file=sys.stderr)
+        return None, True
     if len(attempts) == len(DELIVERY_BACKOFF_MINUTES):
         if failed is None:
             store.put(row, failed_name, canonical({"event_id": event["event_id"], "consumer": role,
@@ -792,7 +818,13 @@ def redelivery_source(tag, consumer):
     public = Client(token="")
     row = public.api(f"repos/{HUB}/releases/tags/{tag}")
     require(row["tag_name"] == tag and not row["draft"], "cannot redeliver a draft or different release")
-    require(not any(a["name"] == "release-rejected.json" for a in row["assets"]), "release rejected")
+    public_store = Store(public)
+    broken = public_store.broken(row)
+    require(REJECTED not in broken and not any(a["name"] == REJECTED for a in row["assets"]), "release rejected")
+    for name, asset in broken.items():
+        if name.startswith(f"consumer-{consumer}-"):  # it may say that the consumer is through
+            raise refusal(f"{tag}: a receipt of {consumer} broke off (file {asset['id']}); the next receipts run lays it "
+                          "anew, start this again then")
     raw = public.download(f"https://github.com/{HUB}/releases/download/{tag}/{ASSET}", {"github.com"})
     event = payload(raw)
     require(tag == "v" + event["release_version"], "redelivery release differs")
@@ -814,7 +846,6 @@ def redelivery_source(tag, consumer):
     if event_type == "release-pair":
         candidate_raw = public.download(f"https://github.com/{HUB}/releases/download/{tag}/{CANDIDATE}", {"github.com"})
         client_payload = pair_payload(raw, candidate_raw)
-    public_store = Store(public)
     accepted = public_store.read(row, f"delivery-{consumer}.json")
     if accepted is not None:
         obj = decode(accepted)
@@ -972,8 +1003,10 @@ def finalize_all(client, store, registry, tag, output):
                 "RELEASE_APPLICATION_MAX_AGE_MINUTES" if role == "application" else "RELEASE_CONSUMER_MAX_AGE_MINUTES",
                 "1440" if role == "application" else "180"))]
             status["stale"] = stale
+            halves = {role: half_note(store, row, role) for role, state in status["consumers"].items() if state == "failed"}
             body = "Event: `" + event["event_id"] + "`\n\n" + "\n".join(
-                f"- {role}: {state}" + (" (completion overdue)" if role in stale else "") for role, state in status["consumers"].items())
+                f"- {role}: {state}" + (" (completion overdue)" if role in stale else "")
+                + (f" ({halves[role]})" if halves.get(role) else "") for role, state in status["consumers"].items())
             body += "\n\nDispatch acceptance is transport only. Verified means checked consumer receipt and served-state evidence."
             if any(role in DELIVERY_ONLY for role in status["consumers"]):
                 body += "\n\nDelivery-only roles complete at delivered (transport acceptance)."
@@ -1150,7 +1183,6 @@ def main():
             return 0
         client = Client()
         store = Store(client)
-        store.mends = args.cmd in ("finalize", "release-attempts")
         if args.cmd == "producer":
             producer_preflight(client, args.component, args.version)
         elif args.cmd == "bindings":
@@ -1193,12 +1225,17 @@ def main():
             public = Client(token="")
             row = public.api(f"repos/{HUB}/releases/tags/{args.tag}")
             require(not row["draft"], "cannot dispatch a draft candidate")
-            require(not any(a["name"] == "release-rejected.json" for a in row["assets"]), "release rejected")
-            accepted = Store(public).read(row, f"delivery-{args.consumer}.json")
+            public_store = Store(public)
+            require(REJECTED not in public_store.broken(row)
+                    and not any(a["name"] == REJECTED for a in row["assets"]), "release rejected")
+            half = half_note(public_store, row, args.consumer)
+            if half:
+                raise refusal(f"{args.tag}: nothing is sent to {args.consumer} again: {half}")
+            accepted = public_store.read(row, f"delivery-{args.consumer}.json")
             if accepted is not None:
                 Path(args.output).write_bytes(accepted)
                 return 0
-            exhausted = Store(public).read(row, f"delivery-failed-{args.consumer}.json")
+            exhausted = public_store.read(row, f"delivery-failed-{args.consumer}.json")
             if exhausted is not None:
                 # A previously queued job can start after the planner exhausted
                 # the bound. Preserve an audit outcome without sending again.

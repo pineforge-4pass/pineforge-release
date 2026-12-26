@@ -28,13 +28,14 @@ def recorded(store, tag):
     there is none to restore. The release still gets its mark, or that job would finish it at its next run.
     """
     row = store.get(tag)
+    broken = store.broken(row)
     raw = store.read(row, ASSET)
-    if raw is None and store.half(row, ASSET):
+    if raw is None and ASSET in broken:
         return row, None, {}
     require(raw is not None, "rollback requires a finalized manifest")
     event = payload(raw)
     before = store.read(row, BEFORE)
-    if before is None and store.half(row, BEFORE):
+    if before is None and BEFORE in broken:
         return row, event, {}
     require(before is not None, "rollback has no prior alias evidence")
     before = decode(before)
@@ -109,7 +110,6 @@ def main():
     args = parser.parse_args()
     client = Client()
     store = Store(client)
-    store.mends = True
     try:
         sentence, missing = rollback(client, store, Registry(), args.tag)
     except Unchanged:

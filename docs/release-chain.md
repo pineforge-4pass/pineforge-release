@@ -1627,23 +1627,39 @@ finalizer counts a rejected release as absent, so its next run, by schedule or b
 hand without a tag, puts `latest` on the last good release and makes that one
 GitHub's latest.
 
-An upload to a release page can break off. GitHub then keeps the file's name,
-empty and in the state `starter`, and refuses another upload of it until that
-name is deleted. `release-finalize.yml` and `release-rollback.yml` pass it: start
-the same job again. Such a file counts as not there, and the job that lays it
-deletes the empty name first. It never deletes a file that is whole, or one of
-another release, and its log gives the name and number of what it deleted.
+An upload to a release page can break off. GitHub then keeps the file's name with
+nothing in it, in the state `starter`; an upload that still runs looks the same.
+Neither the release nor the list of releases names such a file, so it looks as if it
+had never been there. Only the list of that release's own files has it:
 
-- Half a marker counts for every job here. A consumer that downloads the marker
-  finds none until the next rollback run has laid a whole one, so start that run
-  at once.
-- A release whose manifest or recorded aliases broke off had moved no alias yet,
-  so a rollback has none to restore. It still lays the marker; without it the
-  finalizer would finish that release at its next run.
-- Half of a file that another job lays stays an error: a candidate, a receipt, a
-  note that a consumer has accepted. It says that something has happened there,
-  and read as missing, a release could be sent again. For any job but these two,
-  half a file of any name stays an error.
+```bash
+gh api --paginate repos/pineforge-4pass/pineforge-release/releases/<number>/assets \
+  --jq '.[] | select(.state != "uploaded") | [.id, .name, .state]'
+```
+
+`release-finalize.yml`, `release-rollback.yml` and `release-redeliver.yml` ask for
+that list before they decide anything about a release. If GitHub doesn't give it
+whole, they do nothing with that release and are red. What they do depends on the
+file that broke off:
+
+| File | What happens |
+|---|---|
+| The rejection marker | It counts by its name: nothing is sent, and no alias is moved to that release. Start the rollback again at once, it lays a whole one; until then a consumer that downloads the marker finds none. |
+| `delivery-<consumer>.json`, `delivery-redelivered-<consumer>-<n>.json` | The consumer has been sent to, and only it can say whether the release has arrived. It isn't sent to again, the others are, and the incident calls it `failed` and gives the file's number. Look there; if the release hasn't arrived, start `release-redeliver.yml`. |
+| The finalizer's own files | The next run lays them anew. |
+| `consumer-*` | The next receipts run lays it anew. A redelivery to that consumer is refused until then. |
+| Any other name, such as a source archive | The finalizer does nothing with that release until the file is whole or deleted. A rollback goes on. |
+
+A release whose manifest or recorded aliases broke off had moved no alias yet, so a
+rollback has none to restore. It still lays the marker; without it the finalizer
+would finish that release at its next run.
+
+GitHub mostly lets a whole file take a broken one's place. Sometimes it refuses
+(HTTP 422) until the broken one is deleted, so the finalizer and the rollback
+delete it first, and their log gives its name and number. They never delete a file
+that is whole, or one of another release. Publishing, the receipts run and the
+sending job delete nothing: where GitHub refuses, they are red. Delete that one
+file by its number then, and start the job again.
 
 **A hub rollback sends no consumer signal.** Consumers may keep the rejected
 release while hub aliases revert, so mixed versions are possible. Each consumer
