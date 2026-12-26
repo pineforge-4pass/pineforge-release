@@ -691,6 +691,13 @@ class ProofWorkflowTests(unittest.TestCase):
         self.assertIn('commit --sha "$(git rev-parse HEAD)"', gate["run"])
         self.assertLess(steps.index(gate), next(i for i, step in enumerate(steps) if step.get("id") == "app"))
 
+    def test_reconciliation_waits_for_mains_own_checks_before_it_reports_a_failure(self):
+        """It wakes by the clock, so it can meet a main whose own checks have begun minutes ago and still run."""
+        job = self.workflow("release-reconcile.yml")["jobs"]["producers"]
+        gate = next(step for step in job["steps"] if step.get("id") == "main-proof")
+        self.assertIn('commit --sha "$(git rev-parse HEAD)" --wait-seconds 900', gate["run"])
+        self.assertNotIn("timeout-minutes", job)  # a limit shorter than the wait would end it red as well
+
     def test_facts_push_waits_for_proof_for_both_consumers(self):
         for role in ("web", "license"):
             with self.subTest(role=role):

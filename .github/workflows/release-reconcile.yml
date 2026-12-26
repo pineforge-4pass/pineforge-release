@@ -29,7 +29,7 @@ jobs:
         id: main-proof
         env:
           GH_TOKEN: ${{ github.token }}
-        run: python3 scripts/release_main_proof.py commit --sha "$(git rev-parse HEAD)"
+        run: python3 scripts/release_main_proof.py commit --sha "$(git rev-parse HEAD)" --wait-seconds 900
       - name: Mint hub-only dispatch token
         id: app
         uses: actions/create-github-app-token@f418cff399f7aef4c2f0ad47e25ca7a6abbdd6fc # v3.4.0
