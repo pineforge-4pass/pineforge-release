@@ -132,8 +132,11 @@ docker run --rm \
   the next trading day.
 - `variable_tick_size` is for a market whose price step grows with the price, such as
   Korean and Taiwanese shares. It takes TradingView's table as one text: a step, the price
-  up to which it applies, the next step, and so on, for example
-  `"0.01 10 0.05 50 0.1 100 0.5 500 1 2500 5"`. Without it, `mintick` is the only step.
+  up to which it applies, the next step, and so on, for Taiwan's shares
+  `"0.01 10 0.05 50 0.1 100 0.5 500 1 1000 5"`. The table alone isn't enough: say `mintick`,
+  too, the step at your share's price. The script and its orders use that one throughout the
+  run. With the table alone it is 0.01, and fills can lie at prices that the market doesn't
+  have.
 
 For `type` use the words above. TradingView shows the other values in the symbol's
 information window. The engine's page
