@@ -58,7 +58,9 @@ without readiness remains pending or failed as appropriate. Historical rows
 read only to compare versions do not acquire publication authority.
 
 The handler and facts-fanout push jobs wait up to 1,800 seconds for missing or
-unfinished runs, without dispatching or rerunning CI. The `commit` and
+unfinished runs, without dispatching or rerunning CI. `release-reconcile.yml`
+waits up to 900: it wakes by the clock, and a merge a few minutes before must not
+be reported as a failure. The `commit` and
 `facts-source` commands accept `--wait-seconds` (default zero, maximum 3,600).
 Failed proof stops immediately; an expired wait still refuses publication.
 The finalizer reports unfinished proof as readiness pending and retries at its
