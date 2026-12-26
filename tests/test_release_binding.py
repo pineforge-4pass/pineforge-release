@@ -1626,6 +1626,23 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(self.run_rollback(store, registry, "v1.7.0")[:2], (code, lines))
         self.assertEqual(registry.operations, moved)
 
+    def test_rollback_says_only_what_it_has_seen_of_a_name_without_an_image_before(self):
+        for gone, end in ((True, " and doesn't exist"), (False, "; where it stands now couldn't be read")):
+            with self.subTest(gone=gone):
+                client, store, registry, good, rejected = self.two_releases("1.7.0")
+                digest = registry.digest
+
+                def answer(tag):
+                    contract.require(tag != "1.7" or gone, "registry authentication unavailable")
+                    return None if tag == "1.7" else digest(tag)
+
+                with patch.object(registry, "digest", side_effect=answer):
+                    code, lines, incident = self.run_rollback(store, registry, "v1.7.0")
+                self.assertEqual(lines, [
+                    f"::notice::taken back: `latest` stands on 1.6.0 again; `1.7` had no image before it{end}"])
+                self.assertEqual(code, 0)
+                self.assertNotIn("Whoever pulls", incident)
+
     def test_rollback_is_red_when_a_name_that_had_an_image_is_not_back(self):
         for stuck, free in (("1.6", "latest"), ("latest", "1.6")):
             with self.subTest(stuck=stuck):
