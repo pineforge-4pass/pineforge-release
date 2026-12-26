@@ -1613,12 +1613,24 @@ malformed file aborts the check; `RELEASE_READY_CONSUMERS` remains unchanged.
 a rejection marker, stops future fan-out, restores only aliases still pointing
 to that rejected image from the previously recorded good digests, and verifies
 readback. Newer aliases are left alone. Fixed tags, images, source assets and
-manifests are preserved. If no previous good alias exists, it reports incomplete
-repair rather than deleting an alias or inventing a good target. **A hub rollback
-sends no consumer signal.** Consumers may keep the rejected release while hub
-aliases revert, so mixed versions are possible. Each consumer owns its
-explicit rollback and served-state verification; coordinate those rollbacks
-separately.
+manifests are preserved.
+
+An alias without a previous image, such as `X.Y` at the first release of its
+series, is neither deleted nor given an invented target: it stays on the
+rejected image, and the run and its incident name it. The run is green when every
+alias that had an image before is off the rejected one again. It is red when one
+of them is not, or when it broke off before; its last line says which, and
+starting it again is harmless.
+
+The marker cannot be taken back: the next release needs a higher version. The
+finalizer counts a rejected release as absent, so its next run, by schedule or by
+hand without a tag, puts `latest` on the last good release and makes that one
+GitHub's latest.
+
+**A hub rollback sends no consumer signal.** Consumers may keep the rejected
+release while hub aliases revert, so mixed versions are possible. Each consumer
+owns its explicit rollback and served-state verification; coordinate those
+rollbacks separately.
 
 CI runs the existing release/source/harness tests plus the ready replay and
 negative controls. See [the current replay entry point](../tools/release-dry-run/README.md).
