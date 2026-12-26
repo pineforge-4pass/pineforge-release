@@ -394,7 +394,7 @@ Prerelease application/web/data/license roles, if configured, are explicitly
 |---|---|---|---|
 | `offline` | `pineforge-release` | Verified consumer receipt | Consumer dev/next gates |
 | `hosted` | `pineforge-release` | Verified consumer receipt | Consumer dev/next gates |
-| `application` | `pineforge-release` | Verified consumer receipt | `skipped_by_policy` |
+| `application` | `pineforge-release` | `delivered` after transport acceptance; a collected receipt counts instead | `skipped_by_policy` |
 | `web` | `pineforge-release` | Verified consumer receipt | `skipped_by_policy` |
 | `data` | `pineforge-release` | Verified consumer receipt | `skipped_by_policy` |
 | `license` | `pineforge-release` if explicitly selected; normally facts-only | Verified consumer receipt | `skipped_by_policy` for product releases |
@@ -412,6 +412,13 @@ in the completion and staleness inventory for every processed release. Existing
 validated acceptance remains `delivered`; an exhausted delivery remains
 `failed`, and a missing acceptance remains `pending`. Failed or pending compute
 cannot close a release incident or produce a status with `complete: true`.
+
+`application` stays one of the receipt roles, but sends no `verified` receipt any
+more: its receiver opens the update request in its own repository and calls back
+with how far that got. While `RELEASE_RECEIPT_POLICY` has no `application` policy,
+those callbacks are passed over with a notice, and the accepted delivery completes
+the role. It is not in `DELIVERY_ONLY`: an older release stays `superseded` and a
+prerelease `skipped_by_policy`, and neither is sent.
 
 `DELIVERY_ONLY = ("compute",)` explicitly separates delivery roles from the six
 `RECEIPT_ROLES`. Compute is `delivered` only after decoding acceptance evidence

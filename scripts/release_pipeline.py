@@ -556,6 +556,9 @@ def aggregate(store, row, event, *, enabled=(), newest=None):
             states[role] = obj["state"]
         elif event["prerelease"] and role in ("application", "web", "data", "license"):
             states[role] = "skipped_by_policy"
+        elif role == "application" and delivery_accepted(store, row, event["event_id"], role):
+            # Nothing sends its verified receipt any more. Not DELIVERY_ONLY: that would send older releases and candidates too.
+            states[role] = "delivered"
         else:
             states[role] = "pending"
     return {"schema": "pineforge/release-status/v1", "event_id": event["event_id"],
