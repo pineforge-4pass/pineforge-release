@@ -29,7 +29,46 @@ The last line shows the number of trades, the wins and losses, the net profit an
 largest drawdown. `report.json` holds the rest: every trade with its prices, the
 statistics and the equity curve.
 
-To see all of it as a page, with the curve and the list of trades, fetch this one file.
+**To run the same script more than once,** with other prices or other inputs, compile it
+one time, into a folder that has the version in its name:
+
+```bash
+mkdir compiled-2.0.2
+docker run --rm --user "$(id -u):$(id -g)" \
+  -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
+  -v "$PWD/compiled-2.0.2:/work" \
+  ghcr.io/pineforge-4pass/pineforge-release:2.0.2
+```
+
+On Linux `--user` is needed: without it the image can't write into your folder. Then run it
+from there. In our test that took 0.28 seconds each time, in place of 5.0:
+
+```bash
+docker run --rm \
+  -v "$PWD/compiled-2.0.2:/work:ro" \
+  -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
+  --entrypoint /opt/pineforge/bin/pineforge-run \
+  ghcr.io/pineforge-4pass/pineforge-release:2.0.2 \
+  --so /work/strategy.so --ohlcv /in/ohlcv.csv > report.json
+```
+
+For other prices put another `ohlcv.csv` in the same place. **The settings of a run, such
+as `-e PINEFORGE_OVERRIDES`, have no effect in either of these two commands, and nothing
+says so:** in our test a commission wasn't charged, and a loss of 459.37 looked like a
+profit of 33.51. Write them at the end of the second command instead, behind
+`--ohlcv /in/ohlcv.csv`: `--inputs '{"Fast Length": "8"}'`,
+`--overrides '{"commission_type": "percent", "commission_value": 0.5}'`, `--script-tf 60`,
+or `--syminfo /in/market.json` with that file handed in by one more `-v`.
+
+**Compile your strategies again after every update of the image,** and whenever you have
+changed the script, each time into a new folder. A compiled strategy carries the engine
+inside: one from 2.0.0 or 2.0.1 runs in 2.0.2 without a word and goes on calculating with
+the old engine. One from 1.16.0 is refused, and the reason stands in `report.json`. If you
+always run from the `.pine` file, as in the first block, you have nothing to do.
+
+To see a report as a page, with the curve and the list of trades, fetch this one file.
 Open it with a double click and choose your `report.json`. It works without the internet,
 and the report stays on your computer:
 
@@ -67,7 +106,7 @@ docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
 If something in it is refused, this prints an error with the reason. If there is no
 error, the script is accepted.
 
-**Five forms of a request give a wrong value or an empty array in 2.0.2, and nothing
+**Some forms of a request give a wrong value or an empty array in 2.0.2, and nothing
 warns of it.** If your script calls `request.security()`, look at the first rows of
 [this list](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867): each
 says how such a call looks and what helps until the next release.
@@ -158,7 +197,14 @@ docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:
 Put the other commands into one line as well, without the `\` at the line ends. Write
 `curl.exe` for `curl`, `| Set-Content report.json` for `> report.json`, and `> $null` for
 `> /dev/null`: with a plain `>`, Windows PowerShell saves the report in a form that many
-programs can't read.
+programs can't read. The commands for running a script more than once have no `--user`
+there:
+
+```powershell
+mkdir compiled-2.0.2
+docker run --rm -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" -v "$PWD/compiled-2.0.2:/work" ghcr.io/pineforge-4pass/pineforge-release:2.0.2
+docker run --rm -v "$PWD/compiled-2.0.2:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" --entrypoint /opt/pineforge/bin/pineforge-run ghcr.io/pineforge-4pass/pineforge-release:2.0.2 --so /work/strategy.so --ohlcv /in/ohlcv.csv | Set-Content report.json
+```
 
 ## Find better inputs, ask a question
 
