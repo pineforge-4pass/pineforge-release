@@ -1416,7 +1416,7 @@ use `ubuntu-latest` by the same standing exception, including publication workfl
 | `FACTS_LICENSE_DISPATCH_ENABLED` | Hub repository | Set true after the license facts receiver and receipt policy are ready; selects license facts dispatch and receipt polling without changing product role selection. `FACTS_WEB_DISPATCH_ENABLED` similarly gates web facts delivery and polling. |
 | Actions permissions, Issues, GHCR visibility | Hub repository | Permit workflow contents/packages/issues writes; enable Issues and public pulls of the existing GHCR package. |
 | `release-automation` environment (existing) | Hub repository | Permit protected main and release `v*` tags and the intended automatic jobs. Required human reviewers would pause full automation. |
-| Release asset setting | Hub repository | These releases keep append-only audit/receipt assets after publication; GitHub's repository-wide immutable-release setting must permit these appends. The scripts enforce manifest/fixed-tag byte immutability and never overwrite/delete them. |
+| Release asset setting | Hub repository | These releases keep append-only audit/receipt assets after publication; GitHub's repository-wide immutable-release setting must permit these appends. The scripts enforce manifest/fixed-tag byte immutability and never overwrite/delete them; the one thing that two jobs delete is the empty name of an upload that broke off (see Rollback and validation). |
 | Receivers and callback credentials | Each enabled receipt consumer | Receiver on default branch; own CI + E2E aggregate required; scoped hub Contents-write callback token; artifact upload/read access. Delivery-only compute instead requires its pair-validation receiver, with no consumer callback or receipt artifact polling. |
 
 The `finalize` job exports `compute_configuration_error` from the `ready` step
@@ -1626,6 +1626,24 @@ The marker cannot be taken back: the next release needs a higher version. The
 finalizer counts a rejected release as absent, so its next run, by schedule or by
 hand without a tag, puts `latest` on the last good release and makes that one
 GitHub's latest.
+
+An upload to a release page can break off. GitHub then keeps the file's name,
+empty and in the state `starter`, and refuses another upload of it until that
+name is deleted. `release-finalize.yml` and `release-rollback.yml` pass it: start
+the same job again. Such a file counts as not there, and the job that lays it
+deletes the empty name first. It never deletes a file that is whole, or one of
+another release, and its log gives the name and number of what it deleted.
+
+- Half a marker counts for every job here. A consumer that downloads the marker
+  finds none until the next rollback run has laid a whole one, so start that run
+  at once.
+- A release whose manifest or recorded aliases broke off had moved no alias yet,
+  so a rollback has none to restore. It still lays the marker; without it the
+  finalizer would finish that release at its next run.
+- Half of a file that another job lays stays an error: a candidate, a receipt, a
+  note that a consumer has accepted. It says that something has happened there,
+  and read as missing, a release could be sent again. For any job but these two,
+  half a file of any name stays an error.
 
 **A hub rollback sends no consumer signal.** Consumers may keep the rejected
 release while hub aliases revert, so mixed versions are possible. Each consumer

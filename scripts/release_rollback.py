@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Reject a ready release and restore only its recorded moving aliases. Delete nothing.
+"""Reject a ready release and restore only its recorded moving aliases. Delete no file that holds anything.
 
 Green: every name that had an image before this release is off the rejected image again. Red: one of
 them is not, or the program broke off before it came to the names. Its last line says which it was.
@@ -11,9 +11,8 @@ import sys
 from release_artifacts import Client
 from release_contract import ASSET, Invalid, Pending, canonical, decode, payload, require
 from release_pair import parse
-from release_pipeline import Registry, Store, now, report_issue, run_link
+from release_pipeline import BEFORE, REJECTED as MARK, Registry, Store, now, report_issue, run_link
 
-MARK = "release-rejected.json"
 UNREADABLE = "unreadable"  # in a digest's place, when the registry gave no answer
 FAILURES = (Invalid, Pending, ValueError, KeyError, OSError)
 
@@ -23,12 +22,20 @@ class Unchanged(Invalid):
 
 
 def recorded(store, tag):
-    """The release, its event, and the image behind each moving name before it. Reads only."""
+    """The release, its event, and the image behind each moving name before it. Reads only.
+
+    Where the upload of the manifest or of those names broke off, the finishing job had moved no moving name yet, so
+    there is none to restore. The release still gets its mark, or that job would finish it at its next run.
+    """
     row = store.get(tag)
     raw = store.read(row, ASSET)
+    if raw is None and store.half(row, ASSET):
+        return row, None, {}
     require(raw is not None, "rollback requires a finalized manifest")
     event = payload(raw)
-    before = store.read(row, "release-aliases-before.json")
+    before = store.read(row, BEFORE)
+    if before is None and store.half(row, BEFORE):
+        return row, event, {}
     require(before is not None, "rollback has no prior alias evidence")
     before = decode(before)
     require(set(before) <= {"latest", ".".join(event["release_version"].split(".")[:2])}, "unexpected rollback alias")
@@ -62,10 +69,10 @@ def rollback(client, store, registry, tag):
         row, event, before = recorded(store, tag)
     except FAILURES as error:
         raise Unchanged("the release, its manifest or its names cannot be read") from error
-    if store.read(row, MARK) is None:
-        store.put(row, MARK, canonical({"event_id": event["event_id"], "timestamp": now(),
-                                        "reason": "rollback", "run_id": int(os.environ["GITHUB_RUN_ID"])}))
-    rejected = event["image"]["digest"]
+    if not store.read(row, MARK):  # there is none, or its upload broke off
+        mark = {"timestamp": now(), "reason": "rollback", "run_id": int(os.environ["GITHUB_RUN_ID"])}
+        store.put(row, MARK, canonical({**mark, "event_id": event["event_id"]} if event else mark))
+    rejected = event["image"]["digest"] if event else None
     back, missing, elsewhere, new = [], [], [], {}
     for alias, good in before.items():
         try:
@@ -88,7 +95,7 @@ def rollback(client, store, registry, tag):
     pulls = "".join(f" Whoever pulls `{alias}` gets the rejected image until the next release of that series."
                     for alias, stands in new.items() if stands == rejected)
     try:
-        report_issue(client, row["tag_name"], f"Release {event['release_version']}: rejected / rollback",
+        report_issue(client, row["tag_name"], f"Release {row['tag_name'].removeprefix('v')}: rejected / rollback",
                      "Fan-out stopped. " + sentence + "." + pulls
                      + " Fixed releases, manifests, candidates, source assets and tags were preserved.\n\n" + run_link())
     except FAILURES:
@@ -101,8 +108,10 @@ def main():
     parser.add_argument("--tag", required=True)
     args = parser.parse_args()
     client = Client()
+    store = Store(client)
+    store.mends = True
     try:
-        sentence, missing = rollback(client, Store(client), Registry(), args.tag)
+        sentence, missing = rollback(client, store, Registry(), args.tag)
     except Unchanged:
         print("::error::rollback broke off before its first step: nothing was changed", file=sys.stderr)
         return 1

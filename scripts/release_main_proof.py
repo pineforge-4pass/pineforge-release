@@ -257,7 +257,9 @@ def finalize(checker, tag, output):
     import release_pipeline as pipeline
 
     client = checker.client
-    store = GuardedStore(pipeline.Store(client), checker)
+    pages = pipeline.Store(client)
+    pages.mends = True
+    store = GuardedStore(pages, checker)
     # Keep the existing per-release reconciliation, alias, reservation and
     # consumer policy code. Guarded reads also cover the empty-tag sweep.
     pipeline.finalize_all(client, store, pipeline.Registry(), tag, output)

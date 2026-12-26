@@ -28,6 +28,23 @@ from release_contract import (ASSET, CANDIDATE, COMMIT, DELIVERY_ONLY, EVENT_TYP
                               validate, validate_candidate, validate_parity, version)
 
 FACTS_RECEIPTS_TAG = "facts-receipts"
+REJECTED = "release-rejected.json"
+BEFORE = "release-aliases-before.json"
+# GitHub's own word for the empty name that an upload can leave behind when it breaks off. "It can be safely
+# deleted" (docs.github.com/en/rest/releases/assets), and until then it refuses another upload of that name.
+HALF = "starter"
+
+
+def passes_half(name):
+    """Whether a job that mends takes half a file of this name for none: only of what it lays itself.
+
+    Any other file says that something has happened in another job: a candidate is built, a consumer has accepted.
+    Read as missing, the same release could be sent again. tests/test_release_half_upload.py goes through the names.
+    """
+    return name in (ASSET, BEFORE, REJECTED, "release-ready.json") or name.startswith(
+        ("release-status-", "delivery-attempt-", "delivery-failed-"))
+
+
 COMPLETE_STATES = ("verified", "skipped_by_policy", "superseded", "delivered")
 RECEIPT_EXCLUSIONS_SCHEMA = "pineforge/receipt-exclusions/v1"
 RECEIPT_EXCLUSIONS_PATH = Path(__file__).resolve().parent.parent / "facts" / "receipt-exclusions.json"
@@ -53,8 +70,13 @@ def age_minutes(timestamp):
 
 
 class Store:
+    # Set by the job that finishes a release and by the one that takes it back: an upload that broke off doesn't stop
+    # them. What it left behind counts as not there, and `put` lays the whole file in its place. For any other job
+    # such a file stays an error.
+    mends = False
+
     def __init__(self, client):
-        self.client = client
+        self.client, self.told = client, set()
 
     def get(self, tag):
         version(tag.removeprefix("v"))
@@ -67,7 +89,13 @@ class Store:
         return found[0]
 
     def releases(self):
-        return self.client.pages(f"repos/{HUB}/releases")
+        rows = self.client.pages(f"repos/{HUB}/releases")
+        if self.mends:
+            # The mark stays in the list, because it counts by its name.
+            for row in rows:
+                row["assets"] = [asset for asset in row["assets"] if asset["state"] != HALF
+                                 or asset["name"] == REJECTED or not passes_half(asset["name"])]
+        return rows
 
     def facts(self):
         """Private audit bucket, independent of any product version or event."""
@@ -81,22 +109,53 @@ class Store:
             "body": "Append-only facts consumer audit storage; never publish as a product release.",
             "draft": True, "prerelease": False, "make_latest": "false"})
 
-    def read(self, release, name):
+    def _asset(self, release, name):
         # Refresh every read; another job may have appended an asset.
         release = self.client.api(f"repos/{HUB}/releases/{release['id']}")
         found = [item for item in release["assets"] if item["name"] == name]
-        if not found:
+        require(len(found) <= 1, "invalid hub asset metadata")
+        return found[0] if found else None
+
+    def half(self, release, name):
+        """What an upload of this name left behind when it broke off, or None. Only a job that mends asks."""
+        asset = self._asset(release, name) if self.mends and passes_half(name) else None
+        return asset if asset is not None and asset["state"] == HALF else None
+
+    def read(self, release, name):
+        asset = self._asset(release, name)
+        if asset is None:
             return None
-        require(len(found) == 1 and found[0]["state"] == "uploaded", "invalid hub asset metadata")
-        raw = self.client.request(f"https://api.github.com/repos/{HUB}/releases/assets/{found[0]['id']}",
+        if self.mends and passes_half(name) and asset["state"] == HALF:
+            if asset["id"] not in self.told:
+                self.told.add(asset["id"])
+                print(f"::warning::{release['tag_name']}: the upload of {name} (asset {asset['id']}) broke off, it holds "
+                      "nothing; " + ("the release counts as rejected all the same" if name == REJECTED
+                                     else "it counts as not there"), file=sys.stderr)
+            # Whoever began to lay the mark wanted the release stopped, so it counts by its name, as for each other reader.
+            return b"" if name == REJECTED else None
+        require(asset["state"] == "uploaded", "invalid hub asset metadata")
+        raw = self.client.request(f"https://api.github.com/repos/{HUB}/releases/assets/{asset['id']}",
                                   github=True, accept="application/octet-stream")
-        if found[0].get("digest"):
-            require(found[0]["digest"] == "sha256:" + sha256(raw), "hub asset digest differs")
+        if asset.get("digest"):
+            require(asset["digest"] == "sha256:" + sha256(raw), "hub asset digest differs")
         return raw
 
+    def _clear(self, release, half):
+        """Delete the empty name that a broken upload left on this release. Looked at once more by its number in the
+        same second: a file that is whole by now stays, and `put` compares it."""
+        route = f"repos/{HUB}/releases/assets/{half['id']}"
+        asset = self.client.api(route)
+        if asset["name"] == half["name"] and asset["state"] == HALF:
+            self.client.api(route, method="DELETE")
+            print(f"::warning::{release['tag_name']}: deleted what the broken upload of {half['name']} (asset "
+                  f"{half['id']}) had left; the whole file takes its place", file=sys.stderr)
+
     def put(self, release, name, raw):
-        """Never overwrite/delete an asset. Replay must preserve its exact bytes."""
+        """Never overwrite/delete a whole asset. Replay must preserve its exact bytes."""
         match(r"[A-Za-z0-9_.-]+\.json", name)
+        half = self.half(release, name)
+        if half is not None:
+            self._clear(release, half)
         previous = self.read(release, name)
         if previous is not None:
             require(previous == raw, "immutable hub asset already exists with different bytes")
@@ -1091,6 +1150,7 @@ def main():
             return 0
         client = Client()
         store = Store(client)
+        store.mends = args.cmd in ("finalize", "release-attempts")
         if args.cmd == "producer":
             producer_preflight(client, args.component, args.version)
         elif args.cmd == "bindings":
