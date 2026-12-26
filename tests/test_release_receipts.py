@@ -427,6 +427,16 @@ class ReceiptSignalTests(unittest.TestCase):
                     for role in ("offline", "web") if role not in keep])
                 store.assert_not_called()
 
+    def test_application_callback_is_passed_over_while_it_has_no_policy(self):
+        """Mutation: take application out of receipt_roles(); its receiver's every callback would turn this workflow red."""
+        configured = json.dumps({role: role == "offline" for role in contract.RECEIPT_ROLES})
+        callback = {"schema": "pineforge/consumer-signal/v1", "consumer": "application",
+                    "release_version": "1.6.0", "run_id": 1}
+        targets, notices, store = self.signal("offline,application", configured, callback)
+        self.assertEqual(targets, [])
+        self.assertEqual(notices.splitlines(), ["::notice::application: dormant: consumer policy not configured"])
+        store.assert_not_called()
+
     def test_configured_consumer_keeps_its_callback_and_fails_for_a_missing_receipt(self):
         policy = json.dumps({"license": POLICY})
         configured = self.policy_status(policy).removeprefix("configured=").strip()

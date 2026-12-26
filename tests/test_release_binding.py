@@ -946,6 +946,88 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(delivered["consumers"], {"compute": "delivered", "application": "skipped_by_policy"})
         self.assertTrue(delivered["complete"])
 
+    @staticmethod
+    def accept_application(store, row, event):
+        store.put(row, "delivery-application.json", contract.canonical({
+            "event_id": event["event_id"], "consumer": "application", "state": "dispatch_accepted"}))
+
+    def test_application_completes_at_its_accepted_delivery(self):
+        """Mutation: drop aggregate's application branch; nothing sends a verified receipt for it any more."""
+        event = self.finish()
+        pending = pipeline.aggregate(self.store, self.row, event, enabled=("application",))
+        self.assertEqual(pending["consumers"], {"application": "pending"})
+        self.assertFalse(pending["complete"])
+        self.accept_application(self.store, self.row, event)
+        delivered = pipeline.aggregate(self.store, self.row, event, enabled=("application",))
+        self.assertEqual(delivered["consumers"], {"application": "delivered"})
+        self.assertTrue(delivered["complete"])
+
+    def test_application_delivery_leaves_older_releases_and_candidates_as_they_were(self):
+        """Mutation: add application to DELIVERY_ONLY; every older release and every candidate would be sent as well."""
+        event = self.finish()
+        manifest = fixture_manifest("1.6.0-rc.1")
+        rc_store = MemoryStore(manifest)
+        rc_row, rc_event = rc_store.get("v1.6.0-rc.1"), contract.payload(contract.canonical(manifest))
+        for accepted in (False, True):
+            if accepted:
+                self.accept_application(self.store, self.row, event)
+                self.accept_application(rc_store, rc_row, rc_event)
+            with self.subTest(accepted=accepted):
+                older = pipeline.aggregate(self.store, self.row, event, enabled=("application",),
+                                           newest=pair.parse("1.6.1"))
+                self.assertEqual(older["consumers"], {"application": "superseded"})
+                self.assertTrue(older["complete"])
+                rc = pipeline.aggregate(rc_store, rc_row, rc_event, enabled=("application",))
+                self.assertEqual(rc["consumers"], {"application": "skipped_by_policy"})
+                self.assertTrue(rc["complete"])
+
+    def test_application_receipt_says_more_than_its_delivery(self):
+        """Mutation: ask for the delivery before the receipt; a failed update would count as complete."""
+        event = self.finish()
+        self.accept_application(self.store, self.row, event)
+        for sequence, state in enumerate(("pr_open", "failed", "verified"), 1):
+            self.store.put(self.row, f"consumer-application-1-{sequence}.json", contract.canonical({
+                "event_id": event["event_id"], "consumer": "application", "attempt": 1, "sequence": sequence,
+                "state": state}))
+            with self.subTest(state=state):
+                status = pipeline.aggregate(self.store, self.row, event, enabled=("application",))
+                self.assertEqual(status["consumers"], {"application": state})
+                self.assertEqual(status["complete"], state == "verified")
+
+    def test_application_delivery_changes_no_byte_while_only_offline_is_enabled(self):
+        event = self.finish()
+        expected = contract.canonical({
+            "schema": "pineforge/release-status/v1", "event_id": event["event_id"], "release_version": "1.6.0",
+            "consumers": {"offline": "pending"}, "complete": False})
+        for accepted in (False, True):
+            if accepted:
+                self.accept_application(self.store, self.row, event)
+            with self.subTest(accepted=accepted):
+                status = pipeline.aggregate(self.store, self.row, event, enabled=("offline",))
+                self.assertEqual(contract.canonical(status), expected)
+
+    def test_application_is_sent_once_and_its_acceptance_closes_the_incident(self):
+        event = self.finish()
+        with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {
+                "RELEASE_READY_CONSUMERS": "application", "RELEASE_READY_EXCLUDE": self.exclude("application"),
+                "RELEASE_COMPUTE_FIRST_PAIR": "", "GITHUB_RUN_ID": "100", "GITHUB_RUN_ATTEMPT": "1",
+                "FACTS_WEB_DISPATCH_ENABLED": "false", "FACTS_LICENSE_DISPATCH_ENABLED": "false"}), \
+                patch.object(pipeline, "age_minutes", return_value=0), patch.object(pipeline, "report_issue") as report:
+            output = Path(tmp) / "deliveries.json"
+            pipeline.finalize_all(self.client, self.store, self.registry, "v1.6.0", output)
+            self.assertEqual(json.loads(output.read_bytes()),
+                             [{"consumer": "application", "tag": "v1.6.0", "attempt": 1}])
+            self.assertFalse(report.call_args.kwargs["complete"])
+            self.accept_application(self.store, self.row, event)
+            with patch.dict(os.environ, {"GITHUB_RUN_ID": "101"}):
+                pipeline.finalize_all(self.client, self.store, self.registry, "v1.6.0", output)
+            self.assertEqual(json.loads(output.read_bytes()), [])
+            status = json.loads(self.store.read(self.row, "release-status-101-1.json"))
+            self.assertEqual(status["consumers"], {"application": "delivered"})
+            self.assertTrue(status["complete"])
+            self.assertEqual(status["stale"], [])
+            self.assertTrue(report.call_args.kwargs["complete"])
+
     def test_compute_delivery_closes_finalizer_incident_without_a_consumer_receipt(self):
         event = self.finish()
         self.store.put(self.row, "delivery-compute.json", contract.canonical({
