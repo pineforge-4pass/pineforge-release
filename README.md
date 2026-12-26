@@ -29,6 +29,10 @@ The last line shows the number of trades, the wins and losses, the net profit an
 largest drawdown. `report.json` holds the rest: every trade with its prices, the
 statistics and the equity curve.
 
+**Docker keeps the image that it has fetched once.** To get a new version, fetch it again:
+`docker pull ghcr.io/pineforge-4pass/pineforge-release`. The report names the version of
+the engine that has run, as `version_string`.
+
 **To run the same script more than once,** with other prices or other inputs, compile it
 one time, into a folder that has the version in its name:
 
@@ -66,7 +70,8 @@ or `--syminfo /in/market.json` with that file handed in by one more `-v`.
 changed the script, each time into a new folder. A compiled strategy carries the engine
 inside: one from 2.0.0 or 2.0.1 runs in 2.0.2 without a word and goes on calculating with
 the old engine. One from 1.16.0 is refused, and the reason stands in `report.json`. If you
-always run from the `.pine` file, as in the first block, you have nothing to do.
+always run from the `.pine` file, as in the first block, you only have to fetch the new
+image.
 
 To see a report as a page, with the curve and the list of trades, fetch this one file.
 Open it with a double click and choose your `report.json`. It works without the internet,
@@ -92,6 +97,9 @@ Put your own two files into that folder, under the same names, and give the
   bar per row; `timestamp` is UNIX milliseconds (UTC). A file from TradingView's
   "Download chart data" works as it is: show the volume on the chart before you export
   it, and choose either UNIX timestamps or dates with a time for the time column.
+  If your script asks for a longer timeframe, it has only the days that this file covers.
+  TradingView also has the days before them. So a 200-day average is empty until 200 days
+  have passed, and the script trades later or not at all. A file that begins earlier helps.
 - **stdout** is the JSON report (`summary`, `trades`, `metrics`, `equity_curve`,
   `fingerprint`, ...); progress lines go to stderr, so the redirect above stays clean.
 
@@ -161,7 +169,8 @@ docker run --rm \
   cheap coin: with a step of 0.01 a coin of 0.02 dollars goes in and out at 0.02 all the
   time, and one of 0.00001 never trades.
 - `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
-- `mincontract` is the smallest number of units an order can have.
+- `mincontract` is the smallest number of units an order can have. Without it a size in
+  percent or in money keeps its first six digits, such as 12.3457 shares.
 - `session` holds the trading hours, in the local time of `timezone`. Hours without
   days mean Monday to Friday.
 - `session_holidays` names the days off and `session_corrections` the days with other
