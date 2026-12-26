@@ -105,6 +105,14 @@ body.dropping::after { content: "Drop the file to open it"; position: fixed; ins
 .settings dt.group { grid-column: 1 / -1; margin-top: 6px; color: inherit; font-weight: 600; }
 .unset { margin-top: 6px; font-size: 14px; color: var(--band-ink-2); }
 
+/* What the file warns of, ahead of the figures. The sentences to read first stand in the colours of a problem. */
+.warned { margin-top: 14px; padding: 12px 18px 14px; border: 1px solid var(--band-rule); border-left: 4px solid var(--resin); border-radius: 5px; font-size: 14px; }
+.warned h2, .warned summary { font: 600 17px/1.3 var(--face); }
+.warned summary { width: fit-content; cursor: pointer; }
+.warned li { max-width: 92ch; margin-top: 8px; overflow-wrap: anywhere; }
+.warned .source { color: var(--band-ink-2); }
+.warned.first { border: 0; background: var(--trouble); color: var(--trouble-ink); font-size: 15px; }
+
 /* --w is how wide a figure is, in the size of its own letters: one that would not fit its column is written smaller. */
 .figures { display: grid; grid-template-columns: minmax(310px, 1.7fr) repeat(4, minmax(0, 1fr)); gap: 18px 30px; margin-top: 20px; }
 .figure { min-width: 0; container-type: inline-size; }
@@ -270,6 +278,7 @@ footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 6p
       <p class="facts" id="facts"></p>
       <p class="unset" id="unset">No input and no override was set for this run.</p>
       <details class="settings" id="settings"><summary id="settings-title"></summary><dl id="settings-list"></dl></details>
+      <div id="warned"></div>
       <dl class="figures" id="figures"></dl>
       <div class="reading">
         <p>Amounts are in the currency of the account, times in UTC. Numbers are rounded for reading: point at one to see it as it stands in the file, or <button type="button" class="inline" id="digits">show every digit</button>.</p>
@@ -415,13 +424,82 @@ const Core = (() => {
     return {title, advice};
   }
 
+  // ---- what the file warns of ---------------------------------------------------------------
+  const listed = v => (Array.isArray(v) ? v : []);
+  const words = v => (typeof v === 'string' ? v.trim() : '');
+
+  // What a warning holds beside its sentence, by the names in the file: the facts that nobody gave, a time, an amount.
+  function extras(args) {
+    const said = [];
+    const put = (name, v) => {
+      if (Array.isArray(v)) {
+        const some = v.filter(x => typeof x === 'string' || finite(x)).slice(0, 5);
+        if (some.length) said.push(`${name}: ${some.join(' ')}${v.length > some.length ? ` and ${fixed(v.length - some.length, 0)} more` : ''}`);
+      } else if (typeof v === 'string' ? v : finite(v) || typeof v === 'boolean') {
+        said.push(`${name}: ${/_ms$/.test(name) && finite(v) ? `${utc(v)} UTC` : v}`);
+      }
+    };
+    for (const [name, v] of Object.entries(args)) {
+      if (name === 'hint' || name === 'sec_id') continue;
+      if (object(v)) Object.entries(v).forEach(([inner, value]) => put(inner, value));
+      else put(name, v);
+    }
+    return said.join(', ');
+  }
+
+  // What has to stand ahead of the figures, in this order: the sentences that the report wants read first, the warnings of
+  // the run, its notes, and what the converter says of the script. A sentence that is in the file twice is shown once.
+  function warned(report) {
+    const told = object(report.diagnostics) || {}, first = listed(report.read_first).map(words).filter(Boolean);
+    const all = listed(told.warnings).filter(object), apart = listed(told.converter_warnings).filter(object);
+    // What the converter says stands in a list of its own, among the warnings of the run, or in both.
+    const ofScript = w => object(w.args) && finite(w.args.line) && words(w.args.message) !== '';
+    const among = all.filter(ofScript).map(w => ({...w.args, code: w.code}))
+      .filter(w => !apart.some(x => x.code === w.code && x.line === w.line && x.column === w.column));
+    const groups = [
+      {id: 'first', title: 'Read this before the figures', lines: first.map(text => ({text}))},
+      {id: 'run', title: 'What the run warns of', lines: all.filter(w => !ofScript(w)).map(w => {
+        const args = object(w.args) || {};
+        return {code: words(w.code), extras: extras(args), text: words(args.hint)};
+      }).filter(line => (line.code || line.text) && !first.includes(line.text))},
+      {id: 'notes', title: 'What the run notes', lines: listed(told.notes).map(words).filter(Boolean).map(text => ({text}))},
+      {id: 'script', title: 'What the converter warns of in the script', lines: [...apart, ...among].map(w => ({
+        place: [finite(w.line) ? `Line ${w.line}` : '', words(w.library) && `of ${words(w.library)}`].filter(Boolean).join(' '),
+        code: words(w.code), text: [w.message, w.hint].map(words).filter(Boolean).join(' '),
+      })).filter(line => line.code || line.text)},
+    ];
+    return groups.filter(group => group.lines.length);
+  }
+
+  // Why a run has no trade. If the strategy did give entries, the file can say what became of them.
+  function whyNone(report) {
+    const args = code => {
+      const found = listed(at(report, 'diagnostics.warnings')).find(w => object(w) && w.code === code);
+      return found && (object(found.args) || {});
+    };
+    const first = (a, text) => (finite(a.time_ms) ? ` The first one, on ${utc(a.time_ms)} UTC, ${text}.` : '');
+    const unpaid = args('entries_not_paid_for'), small = args('entries_below_smallest_quantity'), said = [];
+    if (unpaid) {
+      const {entries, of_entries: asked, needed, available} = unpaid;
+      said.push(`The strategy gave entries, but the account could not pay for ${finite(entries) && finite(asked) ? `${fixed(entries, 0)} of ${fixed(asked, 0)}` : 'them'}.${
+        finite(needed) && finite(available) ? first(unpaid, `needed ${fixed(needed, 2)} where ${fixed(available, 2)} was free`) : ''} Give it a smaller size or more capital.`);
+    }
+    if (small) {
+      const {entries, quantity, smallest_quantity: least} = small, one = entries === 1;
+      said.push(`The strategy gave ${one ? 'an entry' : finite(entries) ? `${fixed(entries, 0)} entries` : 'entries'} whose size came to less than the smallest quantity of the symbol, so ${
+        one ? 'it' : 'they'} opened nothing.${finite(quantity) && finite(least) ? first(small, `came to ${quantity} where ${least} is the least`) : ''} Give it a larger size or more capital.`);
+    }
+    // Older reports do not say what became of an entry, so this has to be true of every one.
+    return said.join(' ') || 'No entry was filled on these prices. Look at the conditions of the strategy, at the size of its entries and at the starting capital, or run it on more bars.';
+  }
+
   // What stands in the place of a list that the file does not have.
   function absent(report, key) {
     const trades = key === 'trades', sink = object(report.report_sink);
     const it = trades ? 'them' : 'it';
     if (Array.isArray(report[key])) {
       return trades
-        ? {title: 'This run made no trade.', advice: 'The strategy gave no entry on these prices. Look at its conditions, or run it on more bars.'}
+        ? {title: 'This run made no trade.', advice: whyNone(report)}
         : {title: 'The account curve in this file has no points.', advice: 'The run took no bar into account. Check that the prices reach into the stretch you chose, then run it again.'};
     }
     const title = trades ? 'The trades are not in this file.' : 'The account curve is not in this file.';
@@ -875,7 +953,7 @@ const Core = (() => {
   }
 
   return {LARGEST, DASH, read, explain, absent, size, curve, drawdown, trades, model, fixed, decimals, few, places, reach, longest, utc, formats, timeframe, facts,
-    settings, figures, statistics, fallNote, notes, tradesNote, order, lower, range, thin, nearest, ticks, timeTicks, plural};
+    settings, warned, figures, statistics, fallNote, notes, tradesNote, order, lower, range, thin, nearest, ticks, timeTicks, plural};
 })();
 </script>
 
@@ -956,6 +1034,7 @@ const Core = (() => {
     document.body.dataset.view = 'report';
     document.title = `${name} - PineForge report`;
     if (m.fall) stretch(-Infinity, Infinity);
+    renderWarned();
     render();
     list.scrollTop = 0;
     if (m.fall && !calm.matches) {
@@ -1037,6 +1116,22 @@ const Core = (() => {
     $('notes').replaceChildren(...Core.notes(m, messages).map(text => make('p', '', text)));
     const version = m.report.fingerprint?.provenance?.engine?.version_string;
     $('writer').textContent = typeof version === 'string' ? `Report written by version ${version}.` : '';
+  }
+
+  // Every word of it comes out of the file and goes onto the page as text, never as anything else. What stands between back-ticks is something to type, so it stays on one line if it is short.
+  const typed = text => text.split(/`([^`]+)`/).flatMap((part, i) => (i % 2 ? [make('code', part.length > 30 ? '' : 'date', part)] : sentence(part)));
+  function renderWarned() {
+    $('warned').replaceChildren(...Core.warned(m.report).map(({id, title, lines}) => {
+      const list = make('ul', '', ...lines.map(({place, code, extras, text}) => {
+        const source = [place, code && make('code', '', code), extras && `(${extras})`].filter(Boolean).flatMap((part, i) => (i ? [' ', part] : [part]));
+        return make('li', '', ...(source.length ? [make('div', 'source', ...source)] : []), ...typed(text || ''));
+      }));
+      if (id === 'first') return make('section', 'warned first', make('h2', '', title), list);
+      const box = make('details', 'warned', make('summary', '', lines.length > 1 ? `${title} (${Core.fixed(lines.length, 0)})` : title), list);
+      // A script can have a warning on every line that only draws. More than three of these wait for a click.
+      box.open = id !== 'script' || lines.length <= 3;
+      return box;
+    }));
   }
 
   function renderFigures() {

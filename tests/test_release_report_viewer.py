@@ -309,6 +309,78 @@ class FunctionsTest(unittest.TestCase):
         self.assertIn("The run wrote them apart, to /out/report.pfsink (1,234 trades).", got[0]["advice"])
         self.assertIn("The run wrote it apart, to /out/report.pfsink (5,000 points).", got[1]["advice"])
 
+    # ---- what the file warns of ------------------------------------------------------------------
+
+    def warned(self, document):
+        """[title, [line, ...]] of each group; a line is what stands ahead of its sentence and the sentence."""
+        groups = self.run_in_page("return Core.warned(Core.model(given).report);", document)
+        return [[group["title"], [[" ".join(filter(None, (line.get("place"), line.get("code"), line.get("extras")))), line.get("text", "")]
+                                  for line in group["lines"]]] for group in groups]
+
+    def test_what_the_file_warns_of_stands_in_order_and_once(self):
+        """The sentence to read first is the hint of a warning, too. A warning without a hint shows its code."""
+        cut = "The hours cut the night at midnight, so days end too early. Write 1500-0500."
+        document = report(read_first=[cut], diagnostics={
+            "warnings": [
+                {"code": "symbol_facts_by_default", "args": {"facts": {"session": "24x7", "mintick": 0.01}, "hint": "give them in the file"}},
+                {"code": "session_cut_at_midnight", "args": {"hint": cut, "write": "1500-0500"}},
+                {"code": "quantity_step_missing", "args": {"default_qty_type": "cash"}},
+                {"code": "request_bars_not_loaded", "args": {"hint": "hand in finer bars", "requested_tf": "5", "sec_id": 0}},
+                {"code": "days_off", "args": {"session_holidays": [20260101, 20260119, 20260216, 20260403, 20260525, 20260619, 20260703],
+                                              "time_ms": moment("2026-01-05 09:30")}}],
+            "notes": ["The chart has no volume on any bar."],
+            "converter_warnings": [
+                {"code": "draws_only", "line": 12, "column": 1, "message": "plot() only draws.", "hint": None},
+                {"code": "older_form", "line": 3, "column": 5, "message": "An older form.", "hint": "Use the new one.", "library": "someone/tools/2"}]})
+        self.assertEqual(self.warned(document), [
+            ["Read this before the figures", [["", cut]]],
+            ["What the run warns of", [
+                ["symbol_facts_by_default session: 24x7, mintick: 0.01", "give them in the file"],
+                ["quantity_step_missing default_qty_type: cash", ""],
+                ["request_bars_not_loaded requested_tf: 5", "hand in finer bars"],
+                ["days_off session_holidays: 20260101 20260119 20260216 20260403 20260525 and 2 more, time_ms: 2026-01-05 09:30 UTC", ""]]],
+            ["What the run notes", [["", "The chart has no volume on any bar."]]],
+            ["What the converter warns of in the script", [
+                ["Line 12 draws_only", "plot() only draws."], ["Line 3 of someone/tools/2 older_form", "An older form. Use the new one."]]]])
+
+    def test_a_warning_of_the_converter_is_shown_once_wherever_it_stands(self):
+        """It can stand in a list of its own, among the warnings of the run, or in both."""
+        draws = {"line": 4, "column": 1, "message": "plot() only draws.", "hint": None}
+        older = {"line": 7, "column": 5, "message": "An older form.", "hint": "Use the new one."}
+        among = [{"code": "PF-W1", "args": draws}, {"code": "days_off", "args": {"hint": "name them", "line": 3}}, {"code": "PF-W2", "args": older}]
+        apart = {"converter_warnings": [{"code": "PF-W1", **draws}, {"code": "PF-W2", **older}]}
+        shown = [["What the run warns of", [["days_off line: 3", "name them"]]],
+                 ["What the converter warns of in the script", [["Line 4 PF-W1", "plot() only draws."], ["Line 7 PF-W2", "An older form. Use the new one."]]]]
+        for warnings, lists in ((among, {}), (among, apart), (among[1:2], apart), (among[:2], apart)):
+            with self.subTest(among=len(warnings), apart=bool(lists)):
+                self.assertEqual(self.warned(report(diagnostics={"warnings": warnings, **lists})), shown)
+
+    def test_a_file_that_warns_of_nothing_shows_nothing(self):
+        nothing = [report(), report(diagnostics={}), report(diagnostics={"warnings": [], "notes": [], "converter_warnings": []}, read_first=[]),
+                   report(diagnostics=None, read_first="no list"), report(diagnostics={"warnings": [None, 3, "text", {}, {"args": 5}], "notes": [7, " "]})]
+        self.assertEqual([self.warned(document) for document in nothing], [[]] * len(nothing))
+
+    def test_a_run_without_a_trade_says_what_became_of_its_entries(self):
+        first = moment("2026-01-05 10:00")
+        unpaid = {"code": "entries_not_paid_for", "args": {"entries": 12, "of_entries": 12, "time_ms": first, "needed": 5000.0, "available": 1000.0, "hint": "h"}}
+        small = {"code": "entries_below_smallest_quantity", "args": {"entries": 1, "time_ms": first, "quantity": 0.2, "smallest_quantity": 1.0, "hint": "h"}}
+        no_money = ("The strategy gave entries, but the account could not pay for 12 of 12. The first one, on 2026-01-05 10:00 UTC, "
+                    "needed 5,000.00 where 1,000.00 was free. Give it a smaller size or more capital.")
+        too_small = ("The strategy gave an entry whose size came to less than the smallest quantity of the symbol, so it opened nothing. "
+                     "The first one, on 2026-01-05 10:00 UTC, came to 0.2 where 1 is the least. Give it a larger size or more capital.")
+        neither = ("No entry was filled on these prices. Look at the conditions of the strategy, at the size of its entries and at the "
+                   "starting capital, or run it on more bars.")
+        cases = [([unpaid], no_money), ([small], too_small), ([small, unpaid], f"{no_money} {too_small}"), ([], neither),
+                 ([{"code": "entries_not_paid_for"}], "The strategy gave entries, but the account could not pay for them. Give it a smaller size or more capital."),
+                 ([{"code": "entries_below_smallest_quantity", "args": {"entries": 3}}],
+                  "The strategy gave 3 entries whose size came to less than the smallest quantity of the symbol, so they opened nothing. "
+                  "Give it a larger size or more capital.")]
+        for warnings, advice in cases:
+            with self.subTest(warnings=[warning["code"] for warning in warnings]):
+                got = self.run_in_page("return Core.absent(Core.model(given).report, 'trades');", report(trades=[], diagnostics={"warnings": warnings}))
+                self.assertEqual(got, {"title": "This run made no trade.", "advice": advice})
+        self.assertEqual(self.run_in_page("return Core.absent(given, 'trades').advice;", {"trades": []}), neither)
+
     # ---- the drawdown ----------------------------------------------------------------------------
 
     def test_the_drawdown_is_measured_from_the_highest_point_so_far(self):

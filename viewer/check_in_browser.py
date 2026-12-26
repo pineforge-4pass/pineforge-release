@@ -560,8 +560,13 @@ def try_other_reports(t, folder, small, first_version):
                "metrics": {**dict.fromkeys(("all", "longs", "shorts"), block([])),
                            "equity": {**dict.fromkeys(small["metrics"]["equity"]), "max_equity_drawdown": 0.0, "max_equity_drawdown_pct": 0.0}}}
     apart = {**without(small, "trades", "equity_curve"), "report_sink": {"path": "/out/report.pfsink", "counts": {"E": 3600, "T": 120}}}
+    first = small["equity_curve"][10]["time_ms"]
+    unpaid = {"code": "entries_not_paid_for", "args": {"entries": 41, "of_entries": 41, "time_ms": first, "needed": 60_000.0, "available": CAPITAL, "hint": "use a smaller size"}}
+    too_small = {"code": "entries_below_smallest_quantity", "args": {"entries": 41, "time_ms": first, "quantity": 0.25, "smallest_quantity": 1, "hint": "use a larger size"}}
     cases = {
-        "no-trades": (nothing, ["This run made no trade.", "no closed trade", "never falls below an earlier peak"]),
+        "no-trades": (nothing, ["This run made no trade.", "No entry was filled on these prices.", "no closed trade", "never falls below an earlier peak"]),
+        "no-trades-not-paid-for": ({**nothing, "diagnostics": {"warnings": [unpaid]}}, ["the account could not pay for 41 of 41", "needed 60,000.00 where 10,000.00 was free", "use a smaller size"]),
+        "no-trades-too-small": ({**nothing, "diagnostics": {"warnings": [too_small]}}, ["whose size came to less than the smallest quantity", "came to 0.25 where 1 is the least", "use a larger size"]),
         "lists-written-apart": (apart, ["The trades are not in this file.", "The account curve is not in this file.", "/out/report.pfsink (120 trades)"]),
         "an-older-report": (older(small), ["This file has no metrics", "from closed trades", "Older reports lack it.", "does not give the fee of a trade"]),
         "a-report-of-version-1": (first_version, ["1 of them still open at the end", "count it in every total", "Report written by version 1.16.0."]),
@@ -581,6 +586,56 @@ def try_other_reports(t, folder, small, first_version):
         page = t.open(folder / name, 1280, 900)
         try_figures(t, page, small)
         page.context.close()
+
+
+def try_warnings(t, folder, small):
+    """What the file warns of stands ahead of the figures, and as text, whatever is in it. A file that warns of nothing shows no box."""
+    trap = '<img src="x" onerror="document.title = 1"><b>bold</b><script>document.title = 2</script>'
+    cut = "The hours cut the night at midnight, so each trading day ends too early and the figures are wrong. Write `1500-0500,0845-1345` and run it again."
+    shown = cut.replace("`", "")
+    facts = {"session": "24x7", "timezone": "UTC", "mintick": 0.01, "pointvalue": 1, "currency": "USD"}
+    warnings = [
+        {"code": "session_cut_at_midnight", "args": {"hint": cut}},
+        {"code": "symbol_facts_by_default", "args": {"facts": facts, "hint": "give them in the --syminfo file, or before the run with the strategy_set_syminfo functions"}},
+        {"code": "quantity_step_missing", "args": {"default_qty_type": "percent_of_equity"}},
+        {"code": "made_up", "args": {"hint": trap, "word": trap}},
+    ]
+    script = [{"code": "draws_only", "line": line, "column": 1, "message": f"plot() in line {line} only draws.", "hint": None} for line in range(3, 12)]
+    warnings += [{"code": finding["code"], "args": {key: value for key, value in finding.items() if key != "code"}} for finding in script]  # a run has them among its own warnings, too
+    document = {**small, "read_first": [cut], "diagnostics": {**small["diagnostics"], "warnings": warnings, "notes": [trap], "converter_warnings": script}}
+    path = folder / "warnings.json"
+    path.write_text(json.dumps(document, separators=(",", ":")), encoding="utf-8")
+    for name, width, height, theme, phone in (("warnings-wide-light", 1280, 1200, "light", False), ("warnings-wide-dark", 1280, 1200, "dark", False),
+                                              ("warnings-narrow-light", 390, 2000, "light", True), ("warnings-narrow-dark", 390, 2000, "dark", True)):
+        page = t.open(path, width, height, theme=theme, phone=phone)
+        said = t.text(page, "#warned")
+        t.same(f"{name}: one box for each kind", page.locator("#warned > *").count(), 4)
+        t.same(f"{name}: a sentence that the file has twice is shown once", said.count(shown), 1)
+        t.check(f"{name}: the sentence to read first stands first", said.startswith("Read this before the figures") and said.index(shown) < said.index("symbol_facts_by_default"), said[:200])
+        t.same(f"{name}: what has to be typed stays on one line", page.evaluate("() => [...document.querySelectorAll('.warned.first code')].map(e => [e.textContent, e.getClientRects().length])"), [["1500-0500,0845-1345", 1]])
+        for part in ("symbol_facts_by_default (session: 24x7, timezone: UTC, mintick: 0.01, pointvalue: 1, currency: USD)", "give them in the --syminfo file",
+                     "quantity_step_missing (default_qty_type: percent_of_equity)"):
+            t.check(f"{name}: a warning of the run", part in said, f"{part!r} is not in {said!r}")
+        t.same(f"{name}: what looks like a tag stays text", said.count(trap), 3)
+        tags = page.evaluate("() => [...new Set([...document.querySelectorAll('#warned *')].map(e => e.localName))].sort()")
+        t.check(f"{name}: no tag comes out of the file", set(tags) <= {"code", "details", "div", "h2", "li", "section", "span", "summary", "ul"}, str(tags))
+        t.same(f"{name}: nothing of the file runs", page.title(), "warnings.json - PineForge report")
+        edges = page.evaluate("() => [document.getElementById('warned').getBoundingClientRect().bottom, document.getElementById('figures').getBoundingClientRect().top]")
+        t.check(f"{name}: it stands ahead of the figures", edges[0] <= edges[1], str(edges))
+        t.check(f"{name}: nine lines of the script wait for a click", "plot() in line 11 only draws." not in said and "(9)" in said, said[-200:])
+        t.picture(page, name)
+        page.locator("#warned summary").last.click()
+        t.check(f"{name}: and come with it", "Line 11 draws_only\nplot() in line 11 only draws." in t.text(page, "#warned"), t.text(page, "#warned")[-200:])
+        try_figures(t, page, small)
+        page.context.close()
+    page = t.open(folder / "small.json", 1280, 900)
+    t.same("a file that warns of nothing shows no box", page.evaluate("() => [document.getElementById('warned').children.length, document.getElementById('warned').offsetHeight]"), [0, 0])
+    page.set_input_files("#file", str(path))
+    page.locator("#warned h2").wait_for(state="visible")
+    page.set_input_files("#file", str(folder / "small.json"))
+    page.locator("#warned h2").wait_for(state="detached")
+    t.same("and the boxes of the file before are gone", page.locator("#warned > *").count(), 0)
+    page.context.close()
 
 
 def try_dropping(t, small):
@@ -669,6 +724,10 @@ def part_other_reports(t, folder):
     attempt(t, try_other_reports, folder, make_report(**FIVE_MONTHS), make_report(**FIVE_MONTHS, version="1.16.0"))
 
 
+def part_warnings(t, folder):
+    attempt(t, try_warnings, folder, json.loads((folder / "small.json").read_text(encoding="utf-8")))
+
+
 def part_large(t, folder):
     path = folder / "large.json"
     attempt(t, try_large, path, json.loads(path.read_text(encoding="utf-8")))
@@ -711,7 +770,7 @@ def main():
             (folder / file).write_text(json.dumps(make_report(**wanted), separators=(",", ":")), encoding="utf-8")
         # The large report is timed, so nothing else runs beside it. The other parts run side by side.
         results = [pool.submit(run, part_large, folder, pictures, given.browser).result()]
-        rest = (part_small, part_files, part_other_reports, part_empty, part_wide, part_narrow)
+        rest = (part_small, part_files, part_other_reports, part_warnings, part_empty, part_wide, part_narrow)
         results += [waiting.result() for waiting in [pool.submit(run, part, folder, pictures, given.browser) for part in rest]]
     wrong = [line for _, lines in results for line in lines]
     print(f"{sum(right for right, _ in results)} right, {len(wrong)} wrong, pictures in {pictures}")
