@@ -10,14 +10,14 @@ leaves the box.
 
 All you need is [Docker](https://docs.docker.com/get-docker/). Copy this block into a
 terminal (on Windows, see [below](#on-windows-and-on-a-mac)). It makes a folder,
-fetches an example strategy and a week of prices from our
+fetches an example strategy and a made-up week of prices from our
 [tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial),
 runs the backtest and prints the result. The first run also downloads the image.
 
 ```bash
 mkdir -p pineforge-try && cd pineforge-try
 curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
-curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/btcusdt_15m_7d.csv
+curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
 docker run --rm \
   -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
@@ -67,13 +67,19 @@ docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
 If something in it is refused, this prints an error with the reason. If there is no
 error, the script is accepted.
 
+**Five forms of a request give a wrong value or an empty array in 2.0.2, and nothing
+warns of it.** If your script calls `request.security()`, look at the first rows of
+[this list](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867): each
+says how such a call looks and what helps until the next release.
+
 ## Say which market it is
 
 Unless you say otherwise, the image counts prices in steps of 0.01 and takes a coin
 that trades around the clock, in UTC. That fits some coins. It doesn't fit a currency
 pair: a fill at 1.08435 would be booked at 1.08. When your prices lie between two such
-steps, the run tells you so. Write the facts of your market into a small file,
-`market.json`, and name it in the command. For a currency pair:
+steps, the run tells you so, but only as long as you name no step yourself. Write the
+facts of your market into a small file, `market.json`, and name it in the command. For a
+currency pair:
 
 ```json
 {"type": "forex", "currency": "USD", "mintick": 0.00001, "pointvalue": 1, "session": "1700-1700", "timezone": "America/New_York"}
@@ -93,7 +99,7 @@ docker run --rm \
 | A future on a stock index | `{"type": "futures", "currency": "USD", "mintick": 0.25, "pointvalue": 50, "mincontract": 1, "session": "1700-1600", "timezone": "America/Chicago"}` |
 | A gold future | `{"type": "futures", "currency": "USD", "mintick": 0.1, "pointvalue": 100, "mincontract": 1, "session": "1800-1700", "timezone": "America/New_York"}` |
 | A US share | `{"type": "stock", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 1, "session": "0930-1600", "timezone": "America/New_York"}` |
-| A coin | `{"type": "crypto", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
+| A coin whose price moves in steps of 0.01, such as ether | `{"type": "crypto", "currency": "USD", "mintick": 0.01, "pointvalue": 1, "mincontract": 0.00001, "session": "24x7", "timezone": "UTC"}` |
 
 - `type` is the kind of market, the word that a script reads in `syminfo.type`. Every
   market of a crypto exchange, spot, perpetual or index, is `"crypto"`. A commodity that
@@ -106,7 +112,15 @@ docker run --rm \
   `syminfo.ticker`. Without it a script reads `"UNKNOWN"` in both.
 - `currency` is what the prices are in. A script reads it in `syminfo.currency`. Without
   it, `"USD"`.
-- `mintick` is the smallest step of the price.
+- `currency_rates` holds the rates between two currencies. A strategy whose account is in
+  another currency than the prices (`currency` in `strategy()`) needs one:
+  `"currency_rates": [{"from": "USD", "to": "TWD", "times": [0], "rates": [31.5]}]` is one
+  rate for the whole run. Without it the run counts one to one and doesn't say so. For
+  rates of each day see
+  [the engine's manual](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docs/pages/configuration.md#rates-between-any-two-currencies).
+- `mintick` is the smallest step of the price. Take it from your exchange, above all for a
+  cheap coin: with a step of 0.01 a coin of 0.02 dollars goes in and out at 0.02 all the
+  time, and one of 0.00001 never trades.
 - `pointvalue` is what one unit earns when the price rises by 1. Without it, 1.
 - `mincontract` is the smallest number of units an order can have.
 - `session` holds the trading hours, in the local time of `timezone`. Hours without
@@ -133,7 +147,7 @@ PowerShell in an empty folder. There the first block reads:
 
 ```powershell
 curl.exe -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
-curl.exe -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/btcusdt_15m_7d.csv
+curl.exe -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
 docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" ghcr.io/pineforge-4pass/pineforge-release | Set-Content report.json
 (Select-String '"summary":\{[^}]*\}' report.json).Matches.Value
 ```
