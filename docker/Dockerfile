@@ -396,7 +396,7 @@ RUN set -eu; \
     done; \
     rm -rf /var/lib/apt/lists/* /usr/share/doc /usr/share/man /usr/share/locale /usr/share/info
 
-# --- HPO native build: public + generated engine headers and Eigen -----------
+# --- HPO native build: the engine's headers and library, and Eigen -----------
 FROM hpo-toolchain AS hpo-native
 ARG HPO_VERSION
 ARG HPO_SDIST_SHA256
@@ -410,6 +410,8 @@ RUN test -n "${HPO_SDIST_SHA256-}" || { echo "ERROR: HPO_SDIST_SHA256 build-arg 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       "cmake=${HPO_CMAKE_VERSION}" "make=${HPO_MAKE_VERSION}" curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+# The runner may link what the engine's release archive holds beside its headers.
+COPY --from=engine /opt/pineforge/lib /opt/pineforge/lib
 COPY --from=engine /opt/pineforge/include /opt/pineforge/include
 COPY scripts/fetch_release_asset.py /tmp/fetch_release_asset.py
 # The released sdist includes CMake/native sources; its VERSION must match the
@@ -485,12 +487,15 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 COPY --from=hpo-toolchain /opt/pineforge/licenses /opt/pineforge/licenses
 COPY --from=hpo-wheel /opt/hpo              /opt/pineforge/hpo
 COPY --from=hpo-wheel /opt/hpo-licenses     /opt/pineforge/licenses
-COPY --from=hpo-native /tmp/hpo-build/bin/pineforge-hpo-native /opt/pineforge/pineforge-hpo-native
+# The engine's code looks for its market profiles in ../share beside the program that runs, so the
+# runner stands in a folder of /opt/pineforge. The link keeps the path that it had before.
+COPY --from=hpo-native /tmp/hpo-build/bin/pineforge-hpo-native /opt/pineforge/libexec/pineforge-hpo-native
 COPY --from=hpo-native /opt/hpo-native-licenses /opt/pineforge/licenses/pineforge-hpo/THIRD_PARTY_LICENSES
 # Hub-owned additions live outside the engine's eighteen-file bin/ directory.
 COPY docker/entrypoint-dispatch.sh /opt/pineforge/entrypoint-dispatch.sh
 COPY docker/LICENSE-SHA256SUMS /opt/pineforge/licenses/LICENSE-SHA256SUMS
-RUN chmod +x /opt/pineforge/entrypoint-dispatch.sh /opt/pineforge/pineforge-hpo-native
+RUN chmod +x /opt/pineforge/entrypoint-dispatch.sh /opt/pineforge/libexec/pineforge-hpo-native \
+    && ln -s libexec/pineforge-hpo-native /opt/pineforge/pineforge-hpo-native
 
 # An incomplete manifest must never validate a subset of the copied licences.
 RUN set -eu; \
@@ -509,7 +514,7 @@ RUN set -eu; \
 ENV PYTHONPATH=/opt/pineforge/pycodegen:/opt/pineforge/hpo \
     PINEFORGE_HPO_VERSION=${HPO_VERSION} \
     PINEFORGE_ENGINE_ROOT=/opt/pineforge \
-    PINEFORGE_HPO_NATIVE=/opt/pineforge/pineforge-hpo-native
+    PINEFORGE_HPO_NATIVE=/opt/pineforge/libexec/pineforge-hpo-native
 
 # HPO's default artifact cache is ~/.cache/pineforge/hpo; only that new
 # directory needs to be writable by the existing unprivileged image user.

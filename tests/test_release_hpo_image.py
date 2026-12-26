@@ -716,6 +716,7 @@ RUN test -n "${HPO_SDIST_SHA256-}" || { echo "ERROR: HPO_SDIST_SHA256 build-arg 
 RUN apt-get update && apt-get install -y --no-install-recommends \
       "cmake=${HPO_CMAKE_VERSION}" "make=${HPO_MAKE_VERSION}" curl ca-certificates \
     && rm -rf /var/lib/apt/lists/*
+COPY --from=engine /opt/pineforge/lib /opt/pineforge/lib
 COPY --from=engine /opt/pineforge/include /opt/pineforge/include
 COPY scripts/fetch_release_asset.py /tmp/fetch_release_asset.py
 RUN --mount=type=secret,id=github_token set -eu; \
@@ -1133,7 +1134,8 @@ RUN --mount=type=secret,id=github_token set -eu; \
         for text in ("PYTHONPATH=/opt/pineforge/pycodegen:/opt/pineforge/hpo",
                      "PINEFORGE_HPO_VERSION=${HPO_VERSION}",
                      "PINEFORGE_ENGINE_ROOT=/opt/pineforge",
-                     "PINEFORGE_HPO_NATIVE=/opt/pineforge/pineforge-hpo-native",
+                     "PINEFORGE_HPO_NATIVE=/opt/pineforge/libexec/pineforge-hpo-native",
+                     "ln -s libexec/pineforge-hpo-native /opt/pineforge/pineforge-hpo-native",
                      'io.pineforge.hpo.version="${HPO_VERSION}"',
                      "COPY --from=hpo-wheel /opt/hpo",
                      "COPY --from=hpo-wheel /opt/hpo-licenses",
@@ -1153,6 +1155,14 @@ RUN --mount=type=secret,id=github_token set -eu; \
         self.assertIn("python3 -I /tmp/check_hpo_resolution.py", wheel)
         self.assertIn('--target /opt/hpo "$wheel"', wheel)
         self.assertIn("--no-deps", wheel)
+
+    def test_native_runner_stands_beside_the_engine_share_folder(self):
+        """The engine's code looks for its market profiles in ../share beside the program that runs."""
+        hpo, release = self.named["hpo"].text, self.named["release"].text
+        runner = Path(re.search(r"PINEFORGE_HPO_NATIVE=(\S+)", hpo)[1])
+        self.assertIn(f"COPY --from=hpo-native /tmp/hpo-build/bin/pineforge-hpo-native {runner}\n", hpo)
+        share = runner.parent.parent / "share" / "pineforge"
+        self.assertIn(f"COPY --from=engine-run {share} {share}\n", release)
 
     def _abi_guard(self, stage, header):
         guards = [body for keyword, body in self.named[stage].instructions
