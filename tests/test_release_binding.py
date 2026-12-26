@@ -1574,19 +1574,107 @@ class FinalizerTests(unittest.TestCase):
         self.assertEqual(contract.payload(self.store.read(self.row, contract.ASSET)), event)
         self.assertIsNone(self.finish())
 
-    def test_rollback_of_first_minor_alias_restores_latest_but_reports_incomplete_repair(self):
+    def run_rollback(self, store, registry, tag, incident_error=None):
+        """The program as its job starts it: the exit code, what it prints, and the incident's text."""
+        out = io.StringIO()
+        with patch.dict(os.environ, {"GITHUB_RUN_ID": "99"}), patch.object(rollback, "Client"), \
+                patch.object(rollback, "Store", return_value=store), \
+                patch.object(rollback, "Registry", return_value=registry), \
+                patch.object(rollback, "report_issue", side_effect=incident_error) as incident, \
+                patch.object(sys, "argv", ["release_rollback.py", "--tag", tag]), \
+                redirect_stdout(out), redirect_stderr(out):
+            code = rollback.main()
+        return code, out.getvalue().splitlines(), incident.call_args.args[3] if incident.call_args else None
+
+    def two_releases(self, second):
+        """1.6.0 and a second release behind it, both finished, each with an image of its own."""
+        newer = fixture_manifest(second)
+        newer["image"]["digest"] = "sha256:" + "a" * 64
+        client, store, registry = FinalizeClient(self.m, newer), MemoryStore(self.m, newer), MemoryRegistry()
+        for tag in ("v1.6.0", "v" + second):
+            pipeline.finalize(client, store, registry, store.get(tag))
+        good, rejected = self.m["image"]["digest"], newer["image"]["digest"]
+        self.assertEqual(registry.tags["latest"], rejected)
+        return client, store, registry, good, rejected
+
+    def test_rollback_of_first_minor_alias_is_green_and_names_what_stays(self):
         from test_release_parity_wire import finalization_case, release_case
 
         manifest, built = release_case("2.0.0")
         client, store, registry, row = finalization_case(manifest, built)
         previous = registry.tags["latest"]
         event = pipeline.finalize(client, store, registry, row)
-        with patch.dict(os.environ, {"GITHUB_RUN_ID": "99"}), patch.object(rollback, "report_issue"), \
-                self.assertRaisesRegex(contract.Invalid, "^rollback lacks a previous good alias identity$"):
-            rollback.rollback(client, store, registry, "v2.0.0")
+        code, lines, incident = self.run_rollback(store, registry, "v2.0.0")
+        self.assertEqual(lines, [
+            f"::notice::taken back: `latest` stands on the image before ({previous[:19]}) again; "
+            "`2.0` had no image before it and still points to the rejected one"])
+        self.assertEqual(code, 0)
+        self.assertIn("Whoever pulls `2.0` gets the rejected image", incident)
         self.assertEqual(registry.tags["latest"], previous)
         self.assertEqual(registry.tags["2.0"], event["image"]["digest"])
         self.assertEqual(registry.tags["2.0.0"], event["image"]["digest"])
+
+    def test_rollback_says_which_release_latest_stands_on_and_can_be_started_again(self):
+        client, store, registry, good, rejected = self.two_releases("1.7.0")
+        code, lines, _ = self.run_rollback(store, registry, "v1.7.0")
+        self.assertEqual(lines, ["::notice::taken back: `latest` stands on 1.6.0 again; "
+                                 "`1.7` had no image before it and still points to the rejected one"])
+        self.assertEqual(code, 0)
+        self.assertEqual({tag: registry.tags[tag] for tag in ("latest", "1.6", "1.7", "1.7.0")},
+                         {"latest": good, "1.6": good, "1.7": rejected, "1.7.0": rejected})
+        moved = list(registry.operations)
+        self.assertEqual(self.run_rollback(store, registry, "v1.7.0")[:2], (code, lines))
+        self.assertEqual(registry.operations, moved)
+
+    def test_rollback_is_red_when_a_name_that_had_an_image_is_not_back(self):
+        for stuck, free in (("1.6", "latest"), ("latest", "1.6")):
+            with self.subTest(stuck=stuck):
+                client, store, registry, good, rejected = self.two_releases("1.6.1")
+                point = registry.point
+
+                def refuse(tag, digest, fixed=False):
+                    contract.require(tag != stuck, "release command failed: docker")
+                    point(tag, digest, fixed)
+
+                with patch.object(registry, "point", side_effect=refuse):
+                    code, lines, incident = self.run_rollback(store, registry, "v1.6.1")
+                self.assertEqual(lines, [
+                    f"::error::NOT taken back: `{stuck}` is NOT back and may still point to the rejected image; "
+                    f"`{free}` stands on 1.6.0 again. Start it again: a name that is back is left alone"])
+                self.assertEqual(code, 1)
+                self.assertIn(f"`{stuck}` is NOT back", incident)
+                self.assertEqual((registry.tags[stuck], registry.tags[free]), (rejected, good))
+
+    def test_rollback_says_whether_anything_was_changed_when_it_breaks_off(self):
+        client, store, registry, good, rejected = self.two_releases("1.7.0")
+        store.operations.clear()
+        registry.operations.clear()
+        self.assertEqual(self.run_rollback(store, registry, "v1.8.0"),
+                         (1, ["::error::rollback broke off before its first step: nothing was changed"], None))
+        with patch.object(store, "put", side_effect=contract.Invalid("artifact transport failed")):
+            self.assertEqual(self.run_rollback(store, registry, "v1.7.0"), (1, [
+                "::error::rollback broke off at its mark, release-rejected.json: no name was moved; start it again"], None))
+        self.assertEqual((store.operations, registry.operations), ([], []))
+
+    def test_rollback_leaves_a_newer_alias_alone_and_stays_green_without_its_incident(self):
+        client, store, registry, good, rejected = self.two_releases("1.7.0")
+        registry.tags["latest"] = newest = "sha256:" + "b" * 64
+        code, lines, _ = self.run_rollback(store, registry, "v1.7.0", contract.Invalid("GitHub is away"))
+        self.assertEqual(lines, [
+            "::warning::the incident could not be written; the names stand as the last line says",
+            "::notice::taken back: `latest` already points to another image and was left alone; "
+            "`1.7` had no image before it and still points to the rejected one"])
+        self.assertEqual((code, registry.tags["latest"]), (0, newest))
+
+    def test_the_finalizer_puts_latest_back_once_the_mark_is_there(self):
+        """The way by hand when the job itself cannot run: the mark, then the finishing job."""
+        client, store, registry, good, rejected = self.two_releases("1.7.0")
+        store.put(store.get("v1.7.0"), "release-rejected.json", contract.canonical({"reason": "rollback"}))
+        store.operations.clear()
+        self.assertIsNone(pipeline.finalize(client, store, registry, store.get("v1.7.0")))
+        pipeline.finalize(client, store, registry, store.get("v1.6.0"))
+        self.assertEqual((registry.tags["latest"], registry.tags["1.7"]), (good, rejected))
+        self.assertEqual(store.operations, [("publish", "v1.6.0", True)])
 
 
 class DispatchTests(unittest.TestCase):
