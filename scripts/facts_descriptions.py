@@ -22,7 +22,7 @@ from repo_descriptions import (COMMIT, DEFAULT_POLICY, PUBLIC_REPOSITORIES, clea
 
 HUB = "pineforge-4pass/pineforge-release"
 SOURCE_FILES = ("facts/facts.json", "facts/repo-descriptions.json", "facts/facts.schema.json")
-MANAGED_ROLES = ("engine", "codegen-oss", "corpus", "hpo")
+MANAGED_ROLES = ("engine", "codegen-oss", "hpo")
 DIGEST = re.compile(r"[a-f0-9]{64}\Z")
 
 

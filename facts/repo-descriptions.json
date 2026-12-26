@@ -1,6 +1,6 @@
 {
   "schema": "pineforge/repo-descriptions/v1",
-  "version": 3,
+  "version": 4,
   "labels": {
     "apache": "Apache-2.0",
     "source": "PineForge Source License 1.2"
@@ -17,12 +17,6 @@
       "repo": "pineforge-4pass/pineforge-codegen-oss",
       "commit": "1e6eb83354b74ede1326fe55e576e91ea81f156b",
       "url": "https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/1e6eb83354b74ede1326fe55e576e91ea81f156b/LICENSE"
-    },
-    "corpus": {
-      "label": "apache",
-      "repo": "pineforge-4pass/pineforge-corpus",
-      "commit": "262bab123176989464cbab04aa94c72b3d3143be",
-      "url": "https://github.com/pineforge-4pass/pineforge-corpus/blob/262bab123176989464cbab04aa94c72b3d3143be/LICENSE"
     },
     "hpo": {
       "label": "source",
@@ -42,13 +36,13 @@
       "repo": "pineforge-4pass/pineforge-engine",
       "public": true,
       "disposition": "managed",
-      "reason": "Approved published stopgap. Graded probes use the current scoreboard. Parenthesized strategy/script counts are activeInventory's: those of the population that the scoreboard grades, not the graded-probe denominator.",
+      "reason": "The published text. Both numbers are the current scoreboard's: every graded comparison, and how many of them are excellent. No counts of our test strategies: they aren't public.",
       "source": {
         "repo": "pineforge-4pass/pineforge-engine",
         "commit": "59082e696f0c7a95c1aa0d3179e1aac23f79fc04",
         "url": "https://github.com/pineforge-4pass/pineforge-engine/blob/59082e696f0c7a95c1aa0d3179e1aac23f79fc04/LICENSE"
       },
-      "template": "Open-source {{word:cpp_standard}} engine for backtesting and forward execution, with a versioned C ABI; {{word:pine_language}} runs through code generation. Against TradingView's own trade lists ({{facts:activeInventory.corpusScripts|grouped}} open-corpus strategies, {{facts:activeInventory.closedScripts|grouped}} closed-test scripts), {{facts:scoreboard.graded|grouped}} graded probes: {{facts:scoreboard.excellent|grouped}} excellent, {{facts:scoreboard.strong|grouped}} strong, {{facts:scoreboard.belowStrong|grouped}} below strong. {{license:engine}}."
+      "template": "Open-source {{word:cpp_standard}} engine for backtesting and forward execution, with a versioned C ABI; {{word:pine_language}} runs through code generation. Checked against TradingView's own lists of trades: {{facts:scoreboard.graded|grouped}} comparisons, {{facts:scoreboard.excellent|grouped}} excellent. {{license:engine}}."
     },
     {
       "role": "codegen-oss",
@@ -62,19 +56,6 @@
         "url": "https://github.com/pineforge-4pass/pineforge-codegen-oss/blob/1e6eb83354b74ede1326fe55e576e91ea81f156b/LICENSE"
       },
       "template": "{{word:pine_language}} to C++ transpiler for the pineforge-engine runtime. Pure Python; source-available under the {{license:codegen}}: free for noncommercial use and personal trading, commercial use needs a license."
-    },
-    {
-      "role": "corpus",
-      "repo": "pineforge-4pass/pineforge-corpus",
-      "public": true,
-      "disposition": "managed",
-      "reason": "Replace stale untracked quantities. Current graded corpus probes only; omit the historical authored-script inventory and unsupported trade totals.",
-      "source": {
-        "repo": "pineforge-4pass/pineforge-corpus",
-        "commit": "262bab123176989464cbab04aa94c72b3d3143be",
-        "url": "https://github.com/pineforge-4pass/pineforge-corpus/blob/262bab123176989464cbab04aa94c72b3d3143be/LICENSE"
-      },
-      "template": "Open Pine Script reference corpus and TradingView trade traces. Current graded corpus: {{facts:scoreboard.scopes.corpus.excellent|grouped}}/{{facts:scoreboard.scopes.corpus.graded|grouped}} excellent probes. {{license:corpus}}."
     },
     {
       "role": "hpo",

@@ -119,14 +119,10 @@ not current main. `{{license:id}}` inserts a centrally approved label and record
 its pinned source. `{{word:id}}` inserts approved static product wording, such as
 language/ABI standard names; it is not a quantity store.
 
-The engine description reports the current graded total and its breakdown:
-excellent, strong, and below strong, including zero counts. Its parenthesized
-open-corpus strategy and closed-test script counts are those of `activeInventory`,
-the population that the scoreboard grades; they are not the graded-probe
-denominator. Facts without `activeInventory` give no text: the run fails and the
-published descriptions stay as they are. Corpus copy names the current graded
-corpus probes alone. Advancing the scoreboard never refills `inventory` or changes
-a released scoreboard.
+The engine description gives two numbers of the current scoreboard: how many
+comparisons it grades, and how many of them are excellent. It gives no counts of
+the strategies that we test with, because they aren't public. Advancing the
+scoreboard never refills `inventory` or changes a released scoreboard.
 
 The three grade counts must sum to `scoreboard.graded`. Inconsistent facts are
 refused before output or live API calls. GitHub owner/repository identities compare
@@ -183,7 +179,7 @@ current main, fetches facts and policy by that immutable commit, verifies Git
 blob integrity, validates everything, and records SHA256. Reconcile validates
 that snapshot again and confirms the immutable bytes before comparisons.
 
-Only the four managed public roles (engine, codegen, corpus, HPO) can be token targets
+Only the three managed public roles (engine, codegen, HPO) can be token targets
 or writes, in that order. Static rows are audit-only. Every
 read confirms the exact public repository with case-insensitive owner/repository
 matching. Equal descriptions are no-ops. Writes use only

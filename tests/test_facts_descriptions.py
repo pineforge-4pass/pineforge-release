@@ -154,7 +154,7 @@ class DescriptionsCLI(unittest.TestCase):
         self.assertEqual(receipt["source_commit"], self.commit)
         patches = [call for call in self.calls if call[0] == "PATCH"]
         managed = [row for row in self.expected if row["disposition"] == "managed"]
-        self.assertEqual([row["role"] for row in managed], ["engine", "codegen-oss", "corpus", "hpo"])
+        self.assertEqual([row["role"] for row in managed], ["engine", "codegen-oss", "hpo"])
         self.assertEqual(len(patches), len(managed))
         self.assertEqual(patches[0][1], "/repos/" + managed[0]["repo"])
         for call, row in zip(patches, managed):
@@ -290,7 +290,7 @@ class DescriptionsCLI(unittest.TestCase):
         result = self.invoke("reconcile", "--source-dir", str(fresh), "--dry-run", "false",
                              "--setup", "ready", "--mint-outcome", "success")
         self.assertEqual(result.returncode, 1, result.stderr)
-        self.assertEqual(self.patch_count, 4)
+        self.assertEqual(self.patch_count, 3)
 
     def test_equal_descriptions_and_dry_run_match_are_success_without_mutations(self):
         for row in self.expected:
@@ -326,8 +326,7 @@ class DescriptionsCLI(unittest.TestCase):
         result = self.reconcile(dry_run="true")
         self.assertEqual(result.returncode, 1, result.stderr)
         rows = {row["role"]: row for row in json.loads(result.stdout)["repositories"]}
-        self.assertIn("10 graded probes: 3 excellent, 3 strong, 4 below strong", rows["engine"]["expected"])
-        self.assertIn("1/3 excellent probes", rows["corpus"]["expected"])
+        self.assertIn("10 comparisons, 3 excellent", rows["engine"]["expected"])
         self.assertEqual(self.patch_count, 0)
 
     def test_aggregate_identity_payload_fails_before_snapshot_or_consumer_reads(self):
@@ -406,7 +405,7 @@ class DescriptionsCLI(unittest.TestCase):
         lines = dict(line.split("=", 1) for line in output.read_text().splitlines())
         targets = lines["repositories"].split(",")
         managed = [row for row in self.expected if row["disposition"] == "managed"]
-        self.assertEqual(targets, ["pineforge-engine", "pineforge-codegen-oss", "pineforge-corpus", "pineforge-hpo"])
+        self.assertEqual(targets, ["pineforge-engine", "pineforge-codegen-oss", "pineforge-hpo"])
         self.assertEqual(targets, [row["repo"].split("/")[1] for row in managed])
         self.assertEqual(self.reconcile().returncode, 1)
         self.assertEqual([call[1] for call in self.calls if call[0] == "PATCH"],
@@ -440,7 +439,7 @@ class DescriptionsCLI(unittest.TestCase):
         self.files["facts/repo-descriptions.json"] = json.dumps(policy).encode()
         self.prepare()
         self.assertEqual(self.reconcile().returncode, 1)
-        self.assertEqual(self.patch_count, 4)
+        self.assertEqual(self.patch_count, 3)
 
     def test_policy_cannot_promote_static_or_retarget_a_public_role(self):
         for role, change in (("release", {"disposition": "managed"}),
