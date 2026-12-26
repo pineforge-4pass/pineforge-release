@@ -29,6 +29,12 @@ The last line shows the number of trades, the wins and losses, the net profit an
 largest drawdown. `report.json` holds the rest: every trade with its prices, the
 statistics and the equity curve.
 
+**Which market is your file from?** [Say which market it is](#say-which-market-it-is)
+before you run a file of your own. The prices here are made up, for a coin that trades
+round the clock, and the image takes every file for one until you say otherwise. A
+future's or a share's days, weeks and months can then be wrong, and beside a second
+price file too early.
+
 **Docker keeps the image that it has fetched once.** To get a new version, fetch it again:
 `docker pull ghcr.io/pineforge-4pass/pineforge-release`. The report names the version of
 the engine that has run, as `version_string`.
@@ -124,9 +130,12 @@ says how such a call looks and what helps until the next release.
 Unless you say otherwise, the image counts prices in steps of 0.01 and takes a coin
 that trades around the clock, in UTC. That fits some coins. It doesn't fit a currency
 pair: a fill at 1.08435 would be booked at 1.08. When your prices lie between two such
-steps, the run tells you so, but only as long as you name no step yourself. Write the
-facts of your market into a small file, `market.json`, and name it in the command. For a
-currency pair:
+steps, the run tells you so, but only as long as you name no step yourself. Nor does it
+fit a market with trading hours: until you name them, the days, weeks and months that a
+script asks for can be wrong, and beside a second price file too early
+([Name your market](https://github.com/pineforge-4pass/pineforge-engine/issues/1807)).
+The report says only which hours it took. Write the facts of your market into a small
+file, `market.json`, and name it in the command. For a currency pair:
 
 ```json
 {"type": "forex", "currency": "USD", "mintick": 0.00001, "pointvalue": 1, "session": "1700-1700", "timezone": "America/New_York"}
