@@ -32,7 +32,7 @@ class FactsValidationCLI(unittest.TestCase):
             tvTradesComparedSource=(
                 "Sum over the graded probes of this baseline of the trades compared with TradingView, "
                 "each probe counted once; a position closed in several parts counts once; "
-                "trades still open at the end of TradingView's list are excluded."))
+                "a position still open at the end is compared, too: its side, entry bar, entry price and size."))
         self.facts = Path(temporary.name) / "facts.json"
         self.facts.write_text(json.dumps(facts))
 
@@ -1034,6 +1034,31 @@ class OtherMarketsTimeframesValidation(unittest.TestCase):
                     facts, _ = self.validated_case(target)
                     change(self.scores(facts)[target])
                     self.assert_invalid(facts)
+
+
+class ComparedTradesSentence(unittest.TestCase):
+    """The facts say how the compared trades are counted, and those of past releases stay valid."""
+    COUNTED = ("Sum over the graded probes of this baseline of the trades compared with TradingView, "
+               "each probe counted once; a position closed in several parts counts once; ")
+    IN_FORCE = COUNTED + "a position still open at the end is compared, too: its side, entry bar, entry price and size."
+    UP_TO_2_0_2 = COUNTED + "trades still open at the end of TradingView's list are excluded."
+
+    def setUp(self):
+        self.facts = json.loads((ROOT / "facts/facts.json").read_text())
+
+    def test_the_published_facts_have_the_sentence_in_force(self):
+        self.assertEqual(self.facts["scoreboard"]["tvTradesComparedSource"], self.IN_FORCE)
+        validate_facts(self.facts)
+
+    def test_the_facts_of_past_releases_stay_valid(self):
+        # A step back to an earlier release checks that release's own facts with today's schema.
+        self.facts["scoreboard"]["tvTradesComparedSource"] = self.UP_TO_2_0_2
+        validate_facts(self.facts)
+
+    def test_no_other_sentence_is_valid(self):
+        self.facts["scoreboard"]["tvTradesComparedSource"] = self.COUNTED
+        with self.assertRaises(InputError):
+            validate_facts(self.facts)
 
 
 if __name__ == "__main__":

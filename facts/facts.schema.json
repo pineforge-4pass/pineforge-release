@@ -571,7 +571,11 @@
           "$ref": "#/$defs/count"
         },
         "tvTradesComparedSource": {
-          "const": "Sum over the graded probes of this baseline of the trades compared with TradingView, each probe counted once; a position closed in several parts counts once; trades still open at the end of TradingView's list are excluded."
+          "$comment": "The first sentence is the one in force. The second one stands in the facts of the releases up to 2.0.2, which have to stay valid.",
+          "enum": [
+            "Sum over the graded probes of this baseline of the trades compared with TradingView, each probe counted once; a position closed in several parts counts once; a position still open at the end is compared, too: its side, entry bar, entry price and size.",
+            "Sum over the graded probes of this baseline of the trades compared with TradingView, each probe counted once; a position closed in several parts counts once; trades still open at the end of TradingView's list are excluded."
+          ]
         }
       }
     },

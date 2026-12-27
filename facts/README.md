@@ -36,8 +36,8 @@ in the website facts module.
 TradingView for the active baseline. `scoreboard.tvTradesComparedSource` states
 how it is counted: "Sum over the graded probes of this baseline of the trades
 compared with TradingView, each probe counted once; a position closed in several
-parts counts once; trades still open at the end of TradingView's list are
-excluded." Quote that sentence with the number. `lab facts export` writes both
+parts counts once; a position still open at the end is compared, too: its side,
+entry bar, entry price and size." Quote that sentence with the number. `lab facts export` writes both
 fields together. When `activeInventory` is present, it includes `tvTrades`
 exactly when `scoreboard.tvTradesCompared` is present, and the counts match.
 Release snapshots under `releases` do not carry the compared trade count.

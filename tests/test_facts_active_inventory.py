@@ -21,7 +21,7 @@ class ActiveInventoryValidation(unittest.TestCase):
         self.score["tvTradesComparedSource"] = (
             "Sum over the graded probes of this baseline of the trades compared with TradingView, "
             "each probe counted once; a position closed in several parts counts once; "
-            "trades still open at the end of TradingView's list are excluded."
+            "a position still open at the end is compared, too: its side, entry bar, entry price and size."
         )
         self.inventory = {
             "schema": "pineforge/facts-active-inventory/v1",
