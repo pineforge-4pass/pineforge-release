@@ -811,7 +811,8 @@ const Core = (() => {
   }
 
   // The line has one point per bar, the file's own figure was also taken inside the bars. So the line may be
-  // less deep than the figure, but never deeper.
+  // less deep than the figure. It may be deeper, too: it counts the open trade's profit in its peak, and the
+  // figure counts from the highest point of the closed trades.
   function fallNote(m, f) {
     if (!m.fall) return {verdict: 'none', text: ''};
     const {worst, at: deepest, from} = m.fall, file = at(m.report, 'metrics.equity.max_equity_drawdown');
@@ -822,7 +823,7 @@ const Core = (() => {
     if (!finite(file)) return {verdict: 'alone', text: plain};
     if (fixed(worst, f.digits) === fixed(file, f.digits)) return {verdict: 'same', text: plain};
     if (worst < file) return {verdict: 'less', text: `${plain} The deepest drawdown of ${f.money(file)} was reached inside a bar, where the line has no point.`};
-    return {verdict: 'more', text: `${plain} This contradicts the file, which gives ${f.money(file)} as the deepest drawdown. The figure at the top is the one of the file.`};
+    return {verdict: 'more', text: `${plain} The line counts the open trade as well, so it can fall further than the figure at the top: those ${f.money(file)} count from the highest point of the closed trades, as TradingView does.`};
   }
 
   // What the reader has to know about this particular file.
