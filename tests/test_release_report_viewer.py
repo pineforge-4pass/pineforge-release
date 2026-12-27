@@ -242,7 +242,7 @@ class FunctionsTest(unittest.TestCase):
         got = {name: (row["text"], row["note"], row["tone"]) for name, row in self.figures(report()).items()}
         self.assertEqual(got, {
             "net": ("+16.00", "+1.60% of the starting capital", "gain"),
-            "fall": ("72.50", "open profit counted, at most 6.84% below a peak", ""),
+            "fall": ("72.50", "open losses counted, at most 6.84% below a peak", ""),
             "trades": ("3", "2 long, 1 short, 1 more still open at the end", ""),
             "winners": ("33.33%", "1 of 3", ""),
             "factor": ("1.73", "won 38.00, lost 22.00", ""),

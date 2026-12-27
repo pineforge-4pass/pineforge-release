@@ -742,7 +742,7 @@ const Core = (() => {
     add('net', 'Net profit', ['summary.net_pnl', 'metrics.all.net_profit'], plus, 'no number in the file',
       () => share('metrics.all.net_profit_pct', '', ' of the starting capital', true), true);
     add('fall', 'Deepest drawdown', ['metrics.equity.max_equity_drawdown', 'summary.max_drawdown'], v => f.short(Math.abs(v)), 'no number in the file',
-      path => (path === 'summary.max_drawdown' ? ['from closed trades'] : ['open profit counted', ...share('metrics.equity.max_equity_drawdown_pct', ', at most ', ' below a peak')]));
+      path => (path === 'summary.max_drawdown' ? ['from closed trades'] : ['open losses counted', ...share('metrics.equity.max_equity_drawdown_pct', ', at most ', ' below a peak')]));
     add('trades', 'Trades', ['summary.total_trades', 'metrics.all.num_trades'], f.count, 'no number in the file', () => {
       const sides = pair('', 'metrics.longs.num_trades', ' long, ', 'metrics.shorts.num_trades', ' short', f.count), still = openText(m);
       return [...sides, sides.length && still ? ', ' : '', still];
