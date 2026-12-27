@@ -823,7 +823,7 @@ const Core = (() => {
     if (!finite(file)) return {verdict: 'alone', text: plain};
     if (fixed(worst, f.digits) === fixed(file, f.digits)) return {verdict: 'same', text: plain};
     if (worst < file) return {verdict: 'less', text: `${plain} The deepest drawdown of ${f.money(file)} was reached inside a bar, where the line has no point.`};
-    return {verdict: 'more', text: `${plain} The line counts the open trade as well, so it can fall further than the figure at the top: those ${f.money(file)} count from the highest point of the closed trades, as TradingView does.`};
+    return {verdict: 'more', text: `${plain} The line takes an open trade's profit into its peaks, so it can fall further than the figure at the top: those ${f.money(file)} count from the highest point of the closed trades, as TradingView does.`};
   }
 
   // What the reader has to know about this particular file.

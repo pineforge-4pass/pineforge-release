@@ -393,7 +393,7 @@ class FunctionsTest(unittest.TestCase):
         cases = {
             60.0: ("same", line),
             72.5: ("less", f"{line} The deepest drawdown of 72.50 was reached inside a bar, where the line has no point."),
-            45.0: ("more", f"{line} The line counts the open trade as well, so it can fall further than the figure at the top: those 45.00 count from the highest point of the closed trades, as TradingView does."),
+            45.0: ("more", f"{line} The line takes an open trade's profit into its peaks, so it can fall further than the figure at the top: those 45.00 count from the highest point of the closed trades, as TradingView does."),
             None: ("alone", line),
         }
         for figure, (verdict, text) in cases.items():
