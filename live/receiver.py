@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""A receiver for the orders of pineforge-live: it hands each order to act() in the order in which the run made them.
+r"""A receiver for the orders of pineforge-live: it hands each order to act() in the order in which the run made them.
 
 Orders that leave at one moment can arrive the other way round: the exit and the entry of a turn, or an entry and its own
 stop when both are met in one bar. It listens on this machine alone, and every message is checked by its signature before
@@ -8,28 +8,33 @@ it is written down.
 We have never tested pineforge-live with an order at a real broker. act() below only shows an order: nothing goes to
 your broker until you have written it. What act() raises says what happens then:
   Refused      your broker has said no. The program tells you and goes on with the next order. If it was an exit, your
-               position may still be open: look there.
+               position may still be open: look there. If it was an entry, the exits of this entry are left out as well:
+               your account never had what they close, so they could open a position the other way.
   NotSent      the order has certainly not left, the line is down for example: it is tried again every second.
   any other    NOBODY KNOWS WHETHER YOUR BROKER HAS THE ORDER, be it a line that broke or a slip behind the call. It is not
                sent again, nothing behind it goes out, no exit either, and the program tells you once a minute until you
                have looked and typed one of these beside it, in the same folder:
                  python3 receiver.py --done DEPLOYMENT NUMBER         the broker has it: go on with the next one
                  python3 receiver.py --again DEPLOYMENT NUMBER        it hasn't: send it once more
+                 python3 receiver.py --leave DEPLOYMENT NUMBER        it hasn't, and you don't want it any more
                The same when this program is ended while act() runs, and is started again. For exits EXITS_GO_AGAIN below
                can change that.
 If your broker takes an order number of yours and refuses the same one a second time, give it the message's event_id (it has
 64 signs; the first 32 will do). A new ledger on the same history file has the same event_ids as the old one: put the old
 run's bars behind the history, and they are new ones.
 
-Start it with the word that signs your messages; the run needs the same one (--webhook-secret-env MY_WEBHOOK_SECRET, or
-"secret_env": "MY_WEBHOOK_SECRET" in the routes file):
+Start it with the word that signs your messages, and behind it the run with the same one (first: mkdir -m 700 FOLDER). With a
+routes file "secret_env": "MY_WEBHOOK_SECRET" stands in that file, and the address too:
   MY_WEBHOOK_SECRET='a long word of your own' python3 receiver.py [address:port]        without an address 127.0.0.1:8787
+  MY_WEBHOOK_SECRET='a long word of your own' pineforge-live run ... --ledger FILE --control-dir FOLDER \
+      --webhook-url http://127.0.0.1:8787 --allow-insecure-http --webhook-secret-env MY_WEBHOOK_SECRET
   python3 receiver.py --unsigned [address:port]        for a run that signs nothing: then whoever reaches it can send orders
-  python3 receiver.py --after DEPLOYMENT NUMBER        for a run that is going on: you have had its messages up to this number
+  python3 receiver.py --after DEPLOYMENT NUMBER        for a run that is going on: your account has had its orders up to this number
+DEPLOYMENT is the run's own name: this program shows it when the first order of a run comes.
+Several runs can send to one receiver. A second one needs a folder of its own: in the same folder it doesn't start.
 It needs every order of a run: if the rules of a routes file send some of them elsewhere, it waits for them for good.
 An order that didn't arrive shows when the next one comes. IF IT WAS THE LAST ONE NOTHING SHOWS IT, and your account stays
-as it is. So start the run with --control-dir FOLDER (first: mkdir -m 700 FOLDER), and let this go on beside it, with the same
-word: every minute it sends once more whatever has failed.
+as it is. So let this go on beside the run, with the same word: every minute it sends once more whatever has failed.
   while sleep 60; do pineforge-live redeliver --ledger FILE --deployment DEPLOYMENT --target default --failed-only --control-dir FOLDER; done
 The orders are kept in orders.db, in the folder in which you start it. To try the same run again, take that file away.
 """
@@ -55,7 +60,8 @@ def act(message):
     """Your broker's call. An order that was missing and comes later goes out here at once, and so do those behind it, at
     whatever price there is then. How old is it? message["timestamp"] is the time of its price, in milliseconds:
       age = time.time() - message["timestamp"] / 1000
-    If you want no old entry, leave it out here (if order["leg"] == "entry" and age > ...: return), but never an exit.
+    If you want no old entry, refuse it here (if order["leg"] == "entry" and age > ...: raise Refused("too old")), but never
+    an exit: those that belong to an entry that was refused are left out by themselves.
     With --mode bars an order of 2.0.2 is a whole chart bar old whenever it comes, so take more than that.
     Give the call a time limit: as long as it runs, nothing behind it goes out. If you let it ask your broker whether an
     order is there already: some show it only seconds later, so ask for a while, not once."""
@@ -76,10 +82,14 @@ def tell(text, about=None):
     """at once, and then once a minute as long as it is so"""
     if time.time() - said.get(about or text, 0) >= 60:
         said[about or text] = time.time()
-        try:
-            cry(text)
-        except Exception as error:   # your cry() has failed: at least this machine's screen has it
-            print(text, "| and cry() has failed:", repr(error), file=sys.stderr, flush=True)
+        threading.Thread(target=try_to_cry, args=(text,), daemon=True).start()   # beside the orders: a mail that hangs holds none of them up
+
+
+def try_to_cry(text):
+    try:
+        cry(text)
+    except Exception as error:   # your cry() has failed: at least this machine's screen has it
+        print(text, "| and cry() has failed:", repr(error), file=sys.stderr, flush=True)
 
 
 def ask(question, *values):
@@ -94,6 +104,13 @@ def ask(question, *values):
 ask("create table if not exists orders (run text, number integer, body text, state text, came real, primary key (run, number))")
 
 
+def never_went_in(run, an_exit):
+    """whether the entry of this exit was refused: an entry and its exits have the same `entry_incarnation`"""
+    entry = an_exit.get("entry_incarnation")
+    refused = [json.loads(body)["order"] for (body,) in ask("select body from orders where run = ? and state = 'refused' and body <> ''", run)]
+    return entry is not None and any(order["leg"] == "entry" and order.get("entry_incarnation") == entry for order in refused)
+
+
 def act_in_turn():
     for (run,) in ask("select distinct run from orders where state in ('waiting', 'sending', 'another')"):
         if ask("select 1 from orders where run = ? and state = 'another'", run):
@@ -105,16 +122,20 @@ def act_in_turn():
             if not row:   # the next number isn't there: either all are done, or one is missing
                 first, since = ask("select min(number), min(came) from orders where run = ? and state = 'waiting' and number > ?", run, number)[0]
                 if first and time.time() - since > 20:
-                    begun = f". DID THIS RUN BEGIN BEFORE THIS PROGRAM? Then type, in {os.getcwd()}: python3 receiver.py --after {run} {first - 1}   (those that wait go out then; with a higher number those up to it are left out)"
+                    begun = f". HAS YOUR ACCOUNT HAD THIS RUN'S ORDERS UP TO {first - 1} ALREADY, by another program or by hand? Only then type, in {os.getcwd()}: python3 receiver.py --after {run} {first - 1}   (those that wait go out then; with a higher number those up to it are left out)"
                     tell(f"order {number} of run {run} is missing, the later ones wait for it (or do your routes send it elsewhere?): pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (the run's own folder; a run without one has to be stopped first){begun if number == 1 else ''}", (run, number, "missing"))
                 break
             message, state = json.loads(row[0][0]), row[0][1]
             again, an_exit = EXITS_GO_AGAIN and message["order"]["reduce_only"], message["order"]["leg"] == "exit"
             if state == "sending" and not again:
-                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. Look there, then type, in {os.getcwd()}: python3 receiver.py --done {run} {number}   if it has it, or --again {run} {number}   if it hasn't", (run, number, "nobody knows"))
+                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. Look there, then type, in {os.getcwd()}: python3 receiver.py --done {run} {number}   if it has it, or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more", (run, number, "nobody knows"))
                 break
             if state == "sending" and time.time() - tried.get(run, 0) < SECONDS_BETWEEN:
                 break
+            if an_exit and never_went_in(run, message["order"]):
+                tell(f"order {number} of run {run} is left out: it is an exit, and its entry was refused")
+                ask("update orders set state = 'refused' where run = ? and number = ?", run, number)
+                continue
             ask("update orders set state = 'sending' where run = ? and number = ?", run, number)   # written down before it leaves
             tried[run] = time.time()
             acting[:] = [tried[run], f"order {number} of run {run}"]
@@ -159,7 +180,8 @@ class Receiver(BaseHTTPRequestHandler):
             kept = ask("select body from orders where run = ? and number = ?", run, number)
             another = ask("select 1 from orders where run = ? and state = 'another'", run)
             if kept and kept[0][0] and kept[0][0] != body and not another:   # a new ledger: these orders belong to another run than those that are done
-                another = ask("insert into orders values (?, -1, '', 'another', ?)", run, time.time()) or True
+                another = ask("insert or replace into orders values (?, -1, '', 'another', ?)", run, time.time()) or True   # --after may have made a "done" of an older one
+            new = not ask("select 1 from orders where run = ?", run)
             if not another and not kept and number > last:   # what isn't above the last one done has been acted on: the run may send it again
                 ask("insert into orders values (?, ?, ?, 'waiting', ?)", run, number, body, time.time())   # kept before the 200 goes out
         if another:
@@ -169,6 +191,8 @@ class Receiver(BaseHTTPRequestHandler):
             tell(f"run {run}: orders from before your --after come once more, I leave them. Have you begun a new ledger? Then begin with a new orders.db")
         self.answer(200)
         news.set()
+        if new:
+            print(f"the first order of a run that is new here; its DEPLOYMENT is {run}", flush=True)
 
     def answer(self, code):
         self.send_response(code)
@@ -190,13 +214,13 @@ def typed(what, run, number):
         ask("update orders set state = 'done' where run = ? and number <= ?", run, number)
         print(f"run {run}: its orders up to {number} count as done, in the orders.db in {os.getcwd()}")
     elif ask("select 1 from orders where run = ? and number = ? and state = 'sending'", run, number):
-        ask("update orders set state = ? where run = ? and number = ?", "done" if what == "--done" else "waiting", run, number)
+        ask("update orders set state = ? where run = ? and number = ?", {"--done": "done", "--again": "waiting", "--leave": "refused"}[what], run, number)
     else:
         sys.exit(f"order {number} of run {run} isn't one of which nobody knows, by the orders.db in {os.getcwd()}")
 
 
 def main(words):
-    if len(words) == 3 and words[0] in ("--after", "--done", "--again") and words[2].isdigit():
+    if len(words) == 3 and words[0] in ("--after", "--done", "--again", "--leave") and words[2].isdigit():
         return typed(words[0], words[1], int(words[2]))
     where = [w for w in words if w != "--unsigned"]
     address, _, port = (where[0] if where else "127.0.0.1:8787").rpartition(":")
@@ -204,7 +228,14 @@ def main(words):
         sys.exit(__doc__)
     if not word and "--unsigned" not in words:
         sys.exit("MY_WEBHOOK_SECRET is empty: give the word that your run signs with, or --unsigned")
+    alone = sqlite3.connect("orders.lock", isolation_level=None, timeout=0)   # two of these over one orders.db would send orders twice. The lock goes when the program ends, however it ends
+    try:
+        alone.execute("begin exclusive")
+    except sqlite3.OperationalError:
+        sys.exit(f"another receiver runs in {os.getcwd()}: let your runs all send to that one, or start this one in a folder of its own")
     server = Server((address or "127.0.0.1", int(port)), Receiver)
+    waits = ask("select count(*) from orders where state in ('waiting', 'sending')")[0][0]
+    print(f"I listen on {address or '127.0.0.1'}:{port}, the orders are kept in {os.path.join(os.getcwd(), 'orders.db')}, {waits} of them wait", flush=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     threading.Thread(target=watch, daemon=True).start()
     while True:   # behind each message, and once a second

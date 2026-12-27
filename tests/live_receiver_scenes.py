@@ -23,8 +23,12 @@ def act(message):
         time.sleep(60)
     if message["order"]["contracts"] == 15 and len(open("acted.txt").read().split()) < 5:
         raise TimeoutError("no answer")
+    if message["order"]["contracts"] == 16:
+        raise receiver.Refused("no money")
 receiver.act, receiver.SECONDS_BETWEEN = act, 0
 receiver.EXITS_GO_AGAIN = "exits" in os.environ
+if "hangs" in os.environ:
+    receiver.cry = lambda text: time.sleep(60)
 receiver.main(sys.argv[2:])
 """
 
@@ -42,7 +46,8 @@ class Running:
         self.start()
 
     def start(self):
-        self.one = subprocess.Popen([sys.executable, "start.py", str(RECEIVER), f"{self.address}:{self.port}"], cwd=self.folder, env={**os.environ, "MY_WEBHOOK_SECRET": WORD, **self.switch}, stderr=open(self.folder / "cries.txt", "a"))
+        self.one = subprocess.Popen([sys.executable, "start.py", str(RECEIVER), f"{self.address}:{self.port}"], cwd=self.folder, env={**os.environ, "MY_WEBHOOK_SECRET": WORD, **self.switch}, stdout=open(self.folder / "shown.txt", "a"),
+                                    stderr=open(self.folder / "cries.txt", "a"))
         atexit.register(self.one.kill)
         until(lambda: self.answers(), "the receiver starts")
 
@@ -60,9 +65,11 @@ class Running:
     def type(self, *words):
         subprocess.run([sys.executable, "start.py", str(RECEIVER), *words], cwd=self.folder, check=True)
 
-    def send(self, number, word=WORD, contracts=1):
-        side = "sell" if (number - 1) // 2 % 2 == 0 else "buy"
-        body = json.dumps({"deployment": "test", "sequence": number, "timestamp": number, "symbol": "TEST", "order": {"leg": "exit" if number % 2 else "entry", "action": side, "contracts": contracts, "reduce_only": number % 2 == 1}}).encode()
+    def send(self, number, word=WORD, contracts=1, exit_of=None):
+        """odd numbers are exits, each of the entry in front of it, even ones entries; or the exit of another entry"""
+        side, an_exit = "sell" if (number - 1) // 2 % 2 == 0 else "buy", number % 2 == 1 or exit_of is not None
+        body = json.dumps({"deployment": "test", "sequence": number, "timestamp": number, "symbol": "TEST", "order": {
+            "leg": "exit" if an_exit else "entry", "action": side, "contracts": contracts, "reduce_only": an_exit, "entry_incarnation": exit_of or number - number % 2 or 1}}).encode()
         request = urllib.request.Request(f"http://{self.address}:{self.port}/", body, {"X-PineForge-Signature": "sha256=" + hmac.new(word.encode(), body, hashlib.sha256).hexdigest()})
         try:
             return urllib.request.urlopen(request, timeout=10).status
@@ -138,8 +145,8 @@ def put_in_front_of_a_run_that_is_going_on(folder):
     until(lambda: run.done() == 2, "order 8")
     expect(run.acted(), [8], "only what lies behind order 7")
     expect(run.done("waiting"), 0, "orders 7 and 6 are left alone")
-    cries = run.cries().splitlines()
-    expect([len(cries), "Have you begun a new ledger?" in cries[0]], [1, True], "it says once that it leaves orders 7 and 6 alone")
+    until(lambda: "Have you begun a new ledger?" in run.cries(), "it says that it leaves orders 7 and 6 alone")
+    expect(len(run.cries().splitlines()), 1, "and says it once")
     run.end()
 
 
@@ -204,8 +211,40 @@ def ended_while_act_runs(folder):
     nobody_knows(folder, 14, "--again", [1, 2, 2])
 
 
+def an_entry_that_nobody_wants_any_more(folder):
+    nobody_knows(folder, 13, "--leave", [1, 2, 4])
+
+
+def the_exits_of_a_refused_entry(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=16), run.send(3), run.send(4, exit_of=2), run.send(5, exit_of=1), run.send(6)], [200] * 6, "the broker refuses order 2, an entry; 3 and 4 are its exits, 5 is another entry's")
+    until(lambda: run.done() == 3, "orders 1, 5 and 6")
+    expect(run.acted(), [1, 2, 5, 6], "the exits of order 2 are left out, nothing else")
+    until(lambda: run.cries().count("is left out") == 2, "it says it of both")
+    run.end()
+
+
+def a_cry_that_hangs(folder):
+    run = Running(folder, hangs="1")
+    expect([run.send(1), run.send(2, contracts=16), run.send(3), run.send(4)], [200] * 4, "the broker refuses order 2, and the mail about it hangs")
+    until(lambda: run.acted() == [1, 2, 4], "order 4 doesn't wait for the mail")
+    run.end()
+
+
+def a_second_one_in_the_same_folder(folder):
+    run = Running(folder)
+    second = subprocess.Popen([sys.executable, "start.py", str(RECEIVER), f"{run.address}:0"], cwd=folder, env={**os.environ, "MY_WEBHOOK_SECRET": WORD}, stdout=subprocess.DEVNULL, stderr=open(run.folder / "second.txt", "w"))
+    atexit.register(second.kill)
+    until(lambda: second.poll() is not None, "the second one doesn't start")
+    expect([second.returncode, "another receiver runs in" in (run.folder / "second.txt").read_text()], [1, True], "and says why")
+    run.end()
+    run.start()
+    expect(run.send(1), 200, "the first one was ended by force, and starts again")
+    run.end()
+
+
 SCENES = (ended_when_the_exit_comes, ended_while_an_order_waits, put_in_front_of_a_run_that_is_going_on, a_new_ledger, after_typed_late, act_fails_behind_the_order, ended_while_act_runs, exits_go_again_by_themselves,
-          an_entry_waits_with_the_switch_on)
+          an_entry_waits_with_the_switch_on, an_entry_that_nobody_wants_any_more, the_exits_of_a_refused_entry, a_cry_that_hangs, a_second_one_in_the_same_folder)
 
 
 def play(scene):
