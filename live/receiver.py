@@ -7,9 +7,10 @@ it is written down.
 
 We have never tested pineforge-live with an order at a real broker. act() below only shows an order: nothing goes to
 your broker until you have written it. What act() raises says what happens then:
-  nothing      it comes back: that means THE WHOLE ORDER WAS FILLED, and the next one goes out. If your broker fills parts,
-               count them yourself: https://github.com/pineforge-4pass/pineforge-engine/issues/1810, the paragraph "If only a
-               part of an entry went in".
+  nothing      it comes back: that means THE WHOLE ORDER WAS FILLED, and the next one goes out. If your broker has filled only
+               a part and the rest is given up, let act() end with `return Filled(units)`. The exits of such an entry close no
+               more than what went in. If only a part of an exit was filled, the rest of your position is still open: the
+               program tells you.
   Refused      your broker has said no. The program tells you and goes on with the next order. If it was an exit, your
                position may still be open: look there. If it was an entry, the exits of this entry are left out as well:
                your account never had what they close, so they could open a position the other way.
@@ -18,6 +19,7 @@ your broker until you have written it. What act() raises says what happens then:
                sent again, nothing behind it goes out, no exit either, and the program tells you once a minute until you
                have looked and typed one of these beside it, in the same folder:
                  python3 receiver.py --done DEPLOYMENT NUMBER         the broker has it: go on with the next one
+                 python3 receiver.py --done DEPLOYMENT NUMBER UNITS   it has filled only so many units of it
                  python3 receiver.py --again DEPLOYMENT NUMBER        it hasn't: send it once more
                  python3 receiver.py --leave DEPLOYMENT NUMBER        it hasn't, and you don't want it any more
                The same when this program is ended while act() runs, and is started again. For exits EXITS_GO_AGAIN below
@@ -41,7 +43,7 @@ as it is. So let this go on beside the run, with the same word: every minute it 
   while sleep 60; do pineforge-live redeliver --ledger FILE --deployment DEPLOYMENT --target default --failed-only --control-dir FOLDER; done
 The orders are kept in orders.db, in the folder in which you start it. To try the same run again, take that file away.
 """
-import hashlib, hmac, json, os, sqlite3, sys, threading, time
+import hashlib, hmac, json, math, os, sqlite3, sys, threading, time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 # Set it to True if your broker refuses a second order with the same number, or takes `reduce_only`: then an exit of which
@@ -57,6 +59,11 @@ class Refused(Exception):
 
 class NotSent(Exception):
     pass
+
+
+class Filled:
+    def __init__(self, units):
+        self.units = float(units)
 
 
 def act(message):
@@ -78,6 +85,7 @@ def cry(text):
 
 
 book = sqlite3.connect("orders.db", isolation_level=None, check_same_thread=False, timeout=30)
+at_work = sqlite3.connect("act.lock", isolation_level=None, timeout=2)   # held while act() can run: a word that is typed waits for what comes back from it. The lock goes when the program ends, however it ends
 one_at_a_time, news, said, tried, acting, word = threading.RLock(), threading.Event(), {}, {}, [], os.environ.get("MY_WEBHOOK_SECRET", "").encode()
 
 
@@ -105,13 +113,34 @@ def ask(question, *values):
 
 
 ask("create table if not exists orders (run text, number integer, body text, state text, came real, primary key (run, number))")
+# What your account still has of an entry that went in only in part, or not at all. Of every other entry it has what the run says.
+# An entry and its exits have the same `entry_incarnation`.
+ask("create table if not exists parts (run text, entry integer, units real, primary key (run, entry))")
+for a_run, a_body in ask("select run, body from orders where state = 'refused' and body <> ''"):   # an orders.db of this program's first form has no parts
+    if json.loads(a_body)["order"]["leg"] == "entry":
+        ask("insert or ignore into parts values (?, ?, 0)", a_run, json.loads(a_body)["order"].get("entry_incarnation"))
 
 
-def never_went_in(run, an_exit):
-    """whether the entry of this exit was refused: an entry and its exits have the same `entry_incarnation`"""
-    entry = an_exit.get("entry_incarnation")
-    refused = [json.loads(body)["order"] for (body,) in ask("select body from orders where run = ? and state = 'refused' and body <> ''", run)]
-    return entry is not None and any(order["leg"] == "entry" and order.get("entry_incarnation") == entry for order in refused)
+def there(run, order):
+    """how many units of this order can be filled: an exit closes no more than what is left of its entry"""
+    left = ask("select units from parts where run = ? and entry = ?", run, order.get("entry_incarnation")) if order["leg"] == "exit" else []
+    return min(order["contracts"], left[0][0]) if left else order["contracts"]
+
+
+def settle(run, number, state, order, filled):
+    """writes down what has become of an order, and in the same moment what your account has of its entry"""
+    with one_at_a_time:
+        ask("begin immediate")
+        try:
+            if order["leg"] == "exit":
+                ask("update parts set units = max(0, round(units - ?, 9)) where run = ? and entry = ?", filled, run, order.get("entry_incarnation"))
+            elif filled < order["contracts"]:
+                ask("insert or replace into parts values (?, ?, ?)", run, order.get("entry_incarnation"), filled)
+            ask("update orders set state = ? where run = ? and number = ?", state, run, number)
+            ask("commit")
+        except BaseException:
+            book.rollback()
+            raise
 
 
 def act_in_turn():
@@ -131,20 +160,32 @@ def act_in_turn():
             message, state = json.loads(row[0][0]), row[0][1]
             again, an_exit = EXITS_GO_AGAIN and message["order"]["reduce_only"], message["order"]["leg"] == "exit"
             if state == "sending" and not again:
-                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. Look there, then type, in {os.getcwd()}: python3 receiver.py --done {run} {number}   if it has it, or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more", (run, number, "nobody knows"))
+                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. Look there, then type, in {os.getcwd()}: python3 receiver.py --done {run} {number}   if it has it (and the units behind it, if only a part was filled), or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more", (run, number, "nobody knows"))
                 break
             if state == "sending" and time.time() - tried.get(run, 0) < SECONDS_BETWEEN:
                 break
-            if an_exit and never_went_in(run, message["order"]):
-                tell(f"order {number} of run {run} is left out: it is an exit, and its entry was refused")
-                ask("update orders set state = 'refused' where run = ? and number = ?", run, number)
+            order, units = message["order"], there(run, message["order"])
+            if units <= 0:
+                tell(f"order {number} of run {run} is left out: it is an exit, and your account has nothing of its entry: that was refused, or what went in is closed already")
+                settle(run, number, "refused", order, 0)
                 continue
+            if units < order["contracts"]:
+                print(f"order {number} of run {run} closes {units:.12g} units and not {order['contracts']:.12g}: no more is left of what went in", flush=True)
+                order["contracts"] = units
             ask("update orders set state = 'sending' where run = ? and number = ?", run, number)   # written down before it leaves
             tried[run] = time.time()
             acting[:] = [tried[run], f"order {number} of run {run}"]
+            filled = 0
             try:
-                act(message)
+                answer = act(message)
+                filled = answer.units if isinstance(answer, Filled) else units
+                if math.isclose(filled, units):   # parts that are added up: 0.1 + 0.2 is a little more than 0.3 here
+                    filled = units
+                if not 0 <= filled <= units:
+                    raise ValueError(f"act() says that {filled:.12g} units of an order of {units:.12g} were filled")
                 state = "done"
+                if an_exit and filled < units:
+                    tell(f"{units - filled:.12g} UNITS OF YOUR POSITION ARE STILL OPEN: only {filled:.12g} of the {units:.12g} units of order {number} of run {run}, an exit, were filled")
             except Refused as error:
                 tell(f"{'THE BROKER SAYS NO TO AN EXIT, YOUR POSITION MAY STILL BE OPEN' if an_exit else 'the broker says no'}: order {number} of run {run}: {error}")
                 state = "refused"
@@ -155,9 +196,10 @@ def act_in_turn():
                 tell(f"order {number} of run {run}: act() has failed{f', this exit goes again every {SECONDS_BETWEEN} seconds' if again else ''}: {error!r}", (run, number, "failed"))
                 state = "sending"
             acting.clear()
-            ask("update orders set state = ? where run = ? and number = ?", state, run, number)
             if state in ("waiting", "sending"):
+                ask("update orders set state = ? where run = ? and number = ?", state, run, number)
                 break   # the next look is a second away
+            settle(run, number, state, order, filled)
 
 
 def watch():
@@ -165,7 +207,7 @@ def watch():
         time.sleep(5)
         now = tuple(acting)   # a copy: act_in_turn() clears it meanwhile
         if now and time.time() - now[0] > 60:
-            tell(f"act() has been busy with {now[1]} for a minute and more: nothing behind it goes out", now[1])
+            tell(f"act() has been busy with {now[1]} for a minute and more: nothing behind it goes out. If it doesn't come back, end this program and start it again: then it asks you about this order", now[1])
 
 
 class Receiver(BaseHTTPRequestHandler):
@@ -173,7 +215,7 @@ class Receiver(BaseHTTPRequestHandler):
 
     def do_POST(self):
         body = self.rfile.read(int(self.headers.get("Content-Length") or 0))
-        if word and not hmac.compare_digest(self.headers.get("X-PineForge-Signature") or "", "sha256=" + hmac.new(word, body, hashlib.sha256).hexdigest()):
+        if word and not hmac.compare_digest((self.headers.get("X-PineForge-Signature") or "").encode(), b"sha256=" + hmac.new(word, body, hashlib.sha256).hexdigest().encode()):
             tell("a message without the right signature: I leave it. Does the run have the same word?")
             return self.answer(401)
         message, body = json.loads(body), body.decode()
@@ -210,21 +252,35 @@ class Server(ThreadingHTTPServer):
     daemon_threads, request_queue_size = True, 128
 
 
-def typed(what, run, number):
+def typed(what, run, number, filled=None):
     """what a person types while the program runs: both read the same orders.db"""
+    try:
+        at_work.execute("begin exclusive")   # until this word is written down
+    except sqlite3.OperationalError:
+        sys.exit("act() is still busy with an order: wait until it has come back, or end the program first, then type this again")
     if what == "--after":
+        if ask("select 1 from orders where run = ? and state = 'another'", run):
+            sys.exit(f"run {run} has begun anew: take the orders.db in {os.getcwd()} away first, then type this again")
         ask("insert or ignore into orders values (?, ?, '', 'done', 0)", run, number)
         ask("update orders set state = 'done' where run = ? and number <= ?", run, number)
-        print(f"run {run}: its orders up to {number} count as done, in the orders.db in {os.getcwd()}")
-    elif ask("select 1 from orders where run = ? and number = ? and state = 'sending'", run, number):
-        ask("update orders set state = ? where run = ? and number = ?", {"--done": "done", "--again": "waiting", "--leave": "refused"}[what], run, number)
-    else:
+        return print(f"run {run}: its orders up to {number} count as done, in the orders.db in {os.getcwd()}")
+    row = ask("select body from orders where run = ? and number = ? and state = 'sending'", run, number)
+    if not row:
         sys.exit(f"order {number} of run {run} isn't one of which nobody knows, by the orders.db in {os.getcwd()}")
+    if what == "--again":
+        return ask("update orders set state = 'waiting' where run = ? and number = ?", run, number)
+    order = json.loads(row[0][0])["order"]
+    units = there(run, order)
+    if what == "--done" and (filled or 0) > units:
+        sys.exit(f"order {number} of run {run} was one of {units:.12g} units")
+    settle(run, number, "done" if what == "--done" else "refused", order, 0 if what == "--leave" else units if filled is None else filled)
 
 
 def main(words):
     if len(words) == 3 and words[0] in ("--after", "--done", "--again", "--leave") and words[2].isdigit():
         return typed(words[0], words[1], int(words[2]))
+    if len(words) == 4 and words[0] == "--done" and words[2].isdigit() and words[3].replace(".", "", 1).isdigit():
+        return typed(words[0], words[1], int(words[2]), float(words[3]))
     where = [w for w in words if w != "--unsigned"]
     address, _, port = (where[0] if where else "127.0.0.1:8787").rpartition(":")
     if len(where) > 1 or not port.isdigit():
@@ -243,9 +299,13 @@ def main(words):
     threading.Thread(target=watch, daemon=True).start()
     while True:   # behind each message, and once a second
         try:
-            act_in_turn()
-        except sqlite3.Error:   # ask() has told it: the next look is a second away
-            pass
+            at_work.execute("begin exclusive")
+            try:
+                act_in_turn()
+            finally:
+                at_work.rollback()
+        except sqlite3.Error as error:   # ask() has told it already, or somebody keeps act.lock: the next look is a second away
+            tell(f"nothing goes out at the moment, I try again every second: {error}", "orders.db")
         news.wait(1)
         news.clear()
 

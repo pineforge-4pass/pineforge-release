@@ -15,7 +15,7 @@ class LiveReceiver(unittest.TestCase):
         scenes = [sys.executable, str(REPO / "tests" / "live_receiver_scenes.py"), str(REPO / "live" / "receiver.py")]
         run = subprocess.run(scenes, capture_output=True, text=True, timeout=300)
         self.assertEqual(run.returncode, 0, run.stdout + run.stderr)
-        self.assertEqual(run.stdout.count(": right"), 13, run.stdout + run.stderr)
+        self.assertEqual(run.stdout.count(": right"), 25, run.stdout + run.stderr)
 
 
 if __name__ == "__main__":

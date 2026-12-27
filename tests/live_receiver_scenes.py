@@ -17,6 +17,18 @@ spec.loader.exec_module(receiver)
 def act(message):
     with open("acted.txt", "a") as file:
         file.write(f"{message['sequence']}\\n")
+    with open("units.txt", "a") as file:
+        file.write(f"{message['sequence']}:{message['order']['contracts']:g}\\n")
+    while message["order"]["contracts"] in (17, 2.5) and not os.path.exists("back.txt"):
+        time.sleep(0.02)
+    if message["order"]["contracts"] in (40, 1234572):
+        return receiver.Filled(5)
+    if message["order"]["contracts"] == 41:
+        return receiver.Filled(0)
+    if message["order"]["contracts"] == 42:
+        return receiver.Filled(43)
+    if message["order"]["contracts"] == 0.3:
+        return receiver.Filled(0.1 + 0.2)
     if message["order"]["contracts"] == 13:
         raise KeyError("a slip behind the broker's call")
     if message["order"]["contracts"] == 14:
@@ -62,15 +74,18 @@ class Running:
         self.one.kill()
         self.one.wait()
 
-    def type(self, *words):
-        subprocess.run([sys.executable, "start.py", str(RECEIVER), *words], cwd=self.folder, check=True)
+    def type(self, *words, right=True):
+        done = subprocess.run([sys.executable, "start.py", str(RECEIVER), *words], cwd=self.folder, capture_output=True, text=True)
+        expect(done.returncode == 0, right, f"{' '.join(words)}: {done.stdout}{done.stderr}")
+        return done.stderr
 
-    def send(self, number, word=WORD, contracts=1, exit_of=None):
+    def send(self, number, word=WORD, contracts=1, exit_of=None, signature=None):
         """odd numbers are exits, each of the entry in front of it, even ones entries; or the exit of another entry"""
         side, an_exit = "sell" if (number - 1) // 2 % 2 == 0 else "buy", number % 2 == 1 or exit_of is not None
         body = json.dumps({"deployment": "test", "sequence": number, "timestamp": number, "symbol": "TEST", "order": {
             "leg": "exit" if an_exit else "entry", "action": side, "contracts": contracts, "reduce_only": an_exit, "entry_incarnation": exit_of or number - number % 2 or 1}}).encode()
-        request = urllib.request.Request(f"http://{self.address}:{self.port}/", body, {"X-PineForge-Signature": "sha256=" + hmac.new(word.encode(), body, hashlib.sha256).hexdigest()})
+        signature = signature or "sha256=" + hmac.new(word.encode(), body, hashlib.sha256).hexdigest()
+        request = urllib.request.Request(f"http://{self.address}:{self.port}/", body, {"X-PineForge-Signature": signature})
         try:
             return urllib.request.urlopen(request, timeout=10).status
         except urllib.error.HTTPError as error:
@@ -91,6 +106,10 @@ class Running:
     def acted(self):
         file = self.folder / "acted.txt"
         return [int(line) for line in file.read_text().split()] if file.exists() else []
+
+    def units(self):   # number:units of each order that act() was given
+        file = self.folder / "units.txt"
+        return file.read_text().split() if file.exists() else []
 
 
 def until(true, what):
@@ -243,8 +262,145 @@ def a_second_one_in_the_same_folder(folder):
     run.end()
 
 
+def after_typed_at_a_run_that_has_begun_anew(folder):
+    run = Running(folder)
+    expect([run.send(n) for n in (1, 2, 3)], [200] * 3, "three orders")
+    until(lambda: run.done() == 3, "all three")
+    expect([run.send(1, contracts=2), run.send(2, contracts=2)], [409] * 2, "a new ledger begins with other orders")
+    expect("has begun anew" in run.type("--after", "test", "1", right=False), True, "--after says no, and why")
+    expect(run.send(2, contracts=2), 409, "nothing of the new run is taken")
+    time.sleep(0.3)
+    expect(run.acted(), [1, 2, 3], "and nothing goes out")
+    run.end()
+
+
+def a_signature_in_other_signs(folder):
+    run = Running(folder)
+    expect([run.send(1, signature="sha256=\u00e4\u00f6\u00fc"), run.send(1, signature="\u00ff")], [401, 401], "signatures with signs that none has")
+    expect([run.send(1), run.send(2)], [200, 200], "the right ones behind them")
+    until(lambda: run.acted() == [1, 2], "orders 1 and 2")
+    run.end()
+
+
+def only_a_part_of_an_entry_went_in(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=40), run.send(3, contracts=4), run.send(4, contracts=36), run.send(5, contracts=30, exit_of=2)], [200] * 5, "5 of the 40 units of order 2 went in; 3 and 5 are its exits, 4 is another entry")
+    until(lambda: run.done() == 5, "all five")
+    expect(run.units(), ["1:1", "2:40", "3:4", "4:36", "5:1"], "the exits close no more than what went in")
+    run.end()
+    run.start()
+    expect([run.send(6, contracts=6, exit_of=2), run.send(7, contracts=36, exit_of=4), run.send(8, contracts=2)], [200] * 3, "one exit more of each of the two, behind a start")
+    until(lambda: run.acted()[-1] == 8, "order 8")
+    expect(run.units()[5:], ["7:36", "8:2"], "nothing of order 2 is left to close, the other entry is there as a whole")
+    run.end()
+
+
+def nothing_of_an_entry_went_in(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=41), run.send(3), run.send(4)], [200] * 4, "no unit of order 2 went in; 3 is its exit")
+    until(lambda: run.acted() == [1, 2, 4], "the exit is left out")
+    run.end()
+
+
+def an_exit_that_is_filled_in_part(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=1234572), run.send(3, contracts=1234572), run.send(4)], [200] * 4, "5 units of order 2, an entry, are filled, and 5 of order 3, its exit")
+    expect([run.send(6, contracts=2000000), run.send(5, contracts=1234572, exit_of=4), run.send(7, contracts=1234572)], [200] * 3, "orders 5 and 7 are exits as well, and 5 of their 1234572 units are filled")
+    until(lambda: run.acted() == [1, 2, 3, 4, 5, 6, 7], "all seven")
+    until(lambda: run.cries().count("1234567 UNITS OF YOUR POSITION ARE STILL OPEN") == 2, "it says of both what is still open")
+    expect(len(run.cries().splitlines()), 2, "and nothing of order 3, for no more of order 2 went in")
+    run.end()
+
+
+def more_than_was_asked_for(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=42), run.send(3)], [200] * 3, "act() says 43 of 42 units")
+    until(lambda: "NOBODY KNOWS" in run.cries(), "that can't be: a person has to look")
+    run.type("--done", "test", "2", "7")
+    until(lambda: run.acted() == [1, 2, 3], "then the exit goes")
+    expect(run.send(5, contracts=30, exit_of=2), 200, "one exit more of the 7 units that the person has named")
+    expect(run.send(4), 200, "and the entry in front of it")
+    until(lambda: run.acted()[-1] == 5, "order 5")
+    expect(run.units(), ["1:1", "2:42", "3:1", "4:1", "5:6"], "it closes what is left of them")
+    run.end()
+
+
+def parts_that_add_up_to_the_whole(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=0.3), run.send(3, contracts=0.3)], [200] * 3, "orders 2 and 3 are filled in two parts, 0.1 and 0.2, which make a little more than 0.3")
+    expect(run.send(4), 200, "order 4")
+    until(lambda: run.acted() == [1, 2, 3, 4], "each counts as filled")
+    expect([run.cries(), run.units()[1:3]], ["", ["2:0.3", "3:0.3"]], "and nobody is called")
+    run.end()
+
+
+def typed_while_act_runs(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=17), run.send(3)], [200] * 3, "act() is busy with order 2, an entry; 3 is its exit")
+    until(lambda: run.acted() == [1, 2], "act() has order 2")
+    expect("still busy" in run.type("--leave", "test", "2", right=False), True, "--leave says no, and why")
+    (run.folder / "back.txt").touch()
+    until(lambda: run.acted() == [1, 2, 3], "act() comes back, order 2 went in: its exit goes out")
+    run.end()
+
+
+def an_exit_typed_as_done_while_act_runs(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=40), run.send(3, contracts=2.5), run.send(5, contracts=30, exit_of=2)], [200] * 4, "5 units of order 2 went in, act() is busy with order 3, which closes 2.5 of them; order 5 closes the rest")
+    until(lambda: run.acted() == [1, 2, 3], "act() has order 3")
+    expect("still busy" in run.type("--done", "test", "3", right=False), True, "--done says no, and why")
+    (run.folder / "back.txt").touch()
+    expect(run.send(4), 200, "the entry between them")
+    until(lambda: run.acted() == [1, 2, 3, 4, 5], "all five")
+    expect(run.units(), ["1:1", "2:40", "3:2.5", "4:1", "5:2.5"], "the units of order 3 are taken off once")
+    run.end()
+
+
+def typed_between_the_end_and_the_next_start(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=14), run.send(3)], [200] * 3, "act() is busy with order 2 for a minute")
+    until(lambda: run.acted() == [1, 2], "act() has order 2")
+    run.end()
+    run.type("--done", "test", "2")
+    run.start()
+    until(lambda: run.acted() == [1, 2, 3], "the word has been taken, order 3 goes out")
+    run.end()
+
+
+def somebody_keeps_the_lock(folder):
+    run = Running(folder)
+    expect(run.send(1), 200, "order 1")
+    until(lambda: run.acted() == [1], "order 1 goes out")
+    lock = sqlite3.connect(Path(folder) / "act.lock", isolation_level=None, timeout=10)
+    lock.execute("begin exclusive")
+    expect(run.send(2), 200, "order 2 comes while a typed word hangs and keeps act.lock")
+    until(lambda: "nothing goes out" in run.cries(), "it says that nothing goes out")
+    expect(run.acted(), [1], "and nothing does")
+    lock.close()
+    until(lambda: run.acted() == [1, 2], "the lock is let go: order 2 goes out")
+    run.end()
+
+
+def a_book_of_the_first_form(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=16), run.send(3)], [200] * 3, "the broker refuses order 2, an entry")
+    until(lambda: run.done("refused") == 2, "its exit is left out")
+    run.end()
+    book = sqlite3.connect(Path(folder) / "orders.db")   # the first form kept the orders alone
+    for table in [name for (name,) in book.execute("select name from sqlite_master where type = 'table' and name <> 'orders'")]:
+        book.execute(f"drop table {table}")
+    book.commit()
+    book.close()
+    run.start()
+    expect([run.send(4), run.send(5, exit_of=2), run.send(6)], [200] * 3, "one exit more of the refused entry, behind the start with this form")
+    until(lambda: run.acted() == [1, 2, 4, 6], "it is left out as well")
+    run.end()
+
+
 SCENES = (ended_when_the_exit_comes, ended_while_an_order_waits, put_in_front_of_a_run_that_is_going_on, a_new_ledger, after_typed_late, act_fails_behind_the_order, ended_while_act_runs, exits_go_again_by_themselves,
-          an_entry_waits_with_the_switch_on, an_entry_that_nobody_wants_any_more, the_exits_of_a_refused_entry, a_cry_that_hangs, a_second_one_in_the_same_folder)
+          an_entry_waits_with_the_switch_on, an_entry_that_nobody_wants_any_more, the_exits_of_a_refused_entry, a_cry_that_hangs, a_second_one_in_the_same_folder, after_typed_at_a_run_that_has_begun_anew,
+          a_signature_in_other_signs, only_a_part_of_an_entry_went_in, nothing_of_an_entry_went_in, an_exit_that_is_filled_in_part, more_than_was_asked_for, parts_that_add_up_to_the_whole, typed_while_act_runs,
+          an_exit_typed_as_done_while_act_runs, typed_between_the_end_and_the_next_start, somebody_keeps_the_lock, a_book_of_the_first_form)
 
 
 def play(scene):
