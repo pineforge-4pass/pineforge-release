@@ -7,6 +7,9 @@ it is written down.
 
 We have never tested pineforge-live with an order at a real broker. act() below only shows an order: nothing goes to
 your broker until you have written it. What act() raises says what happens then:
+  nothing      it comes back: that means THE WHOLE ORDER WAS FILLED, and the next one goes out. If your broker fills parts,
+               count them yourself: https://github.com/pineforge-4pass/pineforge-engine/issues/1810, the paragraph "If only a
+               part of an entry went in".
   Refused      your broker has said no. The program tells you and goes on with the next order. If it was an exit, your
                position may still be open: look there. If it was an entry, the exits of this entry are left out as well:
                your account never had what they close, so they could open a position the other way.
