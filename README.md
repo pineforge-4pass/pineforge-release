@@ -11,13 +11,13 @@ leaves the box.
 All you need is [Docker](https://docs.docker.com/get-docker/). Copy the two blocks into a
 terminal, one after the other (on Windows, see [below](#on-windows-and-on-a-mac)). The first
 one makes a folder and fetches an example strategy and a made-up week of prices from our
-[tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial). Use it
-once: a second time it would put these files over your own.
+[tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial). You
+need it once; files of these names that are there already stay as they are.
 
 ```bash
 mkdir -p pineforge-try && cd pineforge-try
-curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
-curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
+[ -e strategy.pine ] || curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
+[ -e ohlcv.csv ] || curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
 ```
 
 The second one runs the backtest and prints the result. The first run also downloads the image.
@@ -191,7 +191,11 @@ docker run --rm \
   hours, here for a US share over November and December 2025:
   `"session_holidays": [20251127, 20251225], "session_corrections": [[20251128, "0930-1300"], [20251224, "0930-1300"]]`.
   Give both or neither: a short day that a list leaves out shows its daily value only on
-  the next trading day.
+  the next trading day. A holiday on which your market still trades for some hours is a short
+  day if the exchange has a daily bar of that date: give its hours, too, as for Good Friday
+  2026 on Chicago's index futures, which traded until 8:15. By its date alone a week can show
+  its close before it is over. If the exchange counts such hours for the next trading day, as
+  on Memorial Day there, the date stays a day off.
 - `variable_tick_size` is for a market whose price step grows with the price, such as
   Korean and Taiwanese shares. It takes TradingView's table as one text: a step, the price
   up to which it applies, the next step, and so on, for Taiwan's shares
@@ -208,12 +212,12 @@ has [all fields](https://github.com/pineforge-4pass/pineforge-engine/blob/main/d
 
 Install [Docker Desktop](https://docs.docker.com/desktop/) and start it. On a Mac, the
 commands on this page then work in the Terminal as they stand. On Windows, open
-PowerShell in an empty folder. There the two blocks are one. Use it once: a second time it
-would put the example's files over your own.
+PowerShell in an empty folder. There the two blocks are one; files of these names
+that are there already stay as they are.
 
 ```powershell
-curl.exe -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
-curl.exe -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
+if (-not (Test-Path strategy.pine)) { curl.exe -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine }
+if (-not (Test-Path ohlcv.csv)) { curl.exe -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv }
 docker run --rm -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" ghcr.io/pineforge-4pass/pineforge-release | Set-Content report.json
 (Select-String '"summary":\{[^}]*\}' report.json).Matches.Value
 ```
