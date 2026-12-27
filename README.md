@@ -8,16 +8,21 @@ leaves the box.
 
 ## See a backtest
 
-All you need is [Docker](https://docs.docker.com/get-docker/). Copy this block into a
-terminal (on Windows, see [below](#on-windows-and-on-a-mac)). It makes a folder,
-fetches an example strategy and a made-up week of prices from our
-[tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial),
-runs the backtest and prints the result. The first run also downloads the image.
+All you need is [Docker](https://docs.docker.com/get-docker/). Copy the two blocks into a
+terminal, one after the other (on Windows, see [below](#on-windows-and-on-a-mac)). The first
+one makes a folder and fetches an example strategy and a made-up week of prices from our
+[tutorial](https://github.com/pineforge-4pass/pineforge-engine/tree/main/tutorial). Use it
+once: a second time it would put these files over your own.
 
 ```bash
 mkdir -p pineforge-try && cd pineforge-try
 curl -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
 curl -fsSL -o ohlcv.csv https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/data/made_up_15m_7d.csv
+```
+
+The second one runs the backtest and prints the result. The first run also downloads the image.
+
+```bash
 docker run --rm \
   -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
@@ -76,7 +81,7 @@ or `--syminfo /in/market.json` with that file handed in by one more `-v`.
 changed the script, each time into a new folder. A compiled strategy carries the engine
 inside: one from 2.0.0 or 2.0.1 runs in 2.0.2 without a word and goes on calculating with
 the old engine. One from 1.16.0 is refused, and the reason stands in `report.json`. If you
-always run from the `.pine` file, as in the first block, you only have to fetch the new
+always run from the `.pine` file, as in the second block, you only have to fetch the new
 image.
 
 To see a report as a page, with the curve and the list of trades, fetch this one file.
@@ -93,8 +98,8 @@ its temporary files there and refuses a folder in memory such as `--tmpfs /tmp`.
 
 ## Run your own script
 
-Put your own two files into that folder, under the same names, and give the
-`docker run` command again.
+Put your own two files into that folder, under the same names, and give the second block
+again. On Windows give only the last two lines of the block there.
 
 - **`strategy.pine`** — a PineScript v6 strategy (`//@version=6`). Any other version is
   refused with exit code 5. Open an older script in TradingView's Pine Editor, convert
@@ -203,7 +208,8 @@ has [all fields](https://github.com/pineforge-4pass/pineforge-engine/blob/main/d
 
 Install [Docker Desktop](https://docs.docker.com/desktop/) and start it. On a Mac, the
 commands on this page then work in the Terminal as they stand. On Windows, open
-PowerShell in an empty folder. There the first block reads:
+PowerShell in an empty folder. There the two blocks are one. Use it once: a second time it
+would put the example's files over your own.
 
 ```powershell
 curl.exe -fsSL -o strategy.pine https://raw.githubusercontent.com/pineforge-4pass/pineforge-engine/main/tutorial/macd/strategy.pine
