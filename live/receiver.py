@@ -40,7 +40,13 @@ Several runs can send to one receiver. A second one needs a folder of its own: i
 It needs every order of a run: if the rules of a routes file send some of them elsewhere, it waits for them for good.
 An order that didn't arrive shows when the next one comes. IF IT WAS THE LAST ONE NOTHING SHOWS IT, and your account stays
 as it is. So let this go on beside the run, with the same word: every minute it sends once more whatever has failed.
+Only with pineforge-live 2.0.2-repaired, https://github.com/pineforge-4pass/pineforge-engine/releases/tag/live-2.0.2-repaired :
+with the program of 2.0.2 each call stays in the ledger, and after some days orders leave seconds late. With 2.0.2 take `sleep 3600`.
   while sleep 60; do pineforge-live redeliver --ledger FILE --deployment DEPLOYMENT --target default --failed-only --control-dir FOLDER; done
+If you want to deal a missing order by hand, type this FIRST, with its number, and deal it then:
+  python3 receiver.py --after DEPLOYMENT NUMBER
+This program leaves the order out then when the loop sends it, and goes on with those behind it. Without that word your
+account has it twice.
 The orders are kept in orders.db, in the folder in which you start it. To try the same run again, take that file away.
 """
 import hashlib, hmac, json, math, os, sqlite3, sys, threading, time
@@ -155,7 +161,7 @@ def act_in_turn():
                 first, since = ask("select min(number), min(came) from orders where run = ? and state = 'waiting' and number > ?", run, number)[0]
                 if first and time.time() - since > 20:
                     begun = f". HAS YOUR ACCOUNT HAD THIS RUN'S ORDERS UP TO {first - 1} ALREADY, by another program or by hand? Only then type, in {os.getcwd()}: python3 receiver.py --after {run} {first - 1}   (those that wait go out then; with a higher number those up to it are left out)"
-                    tell(f"order {number} of run {run} is missing, the later ones wait for it (or do your routes send it elsewhere?): pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (the run's own folder; a run without one has to be stopped first){begun if number == 1 else ''}", (run, number, "missing"))
+                    tell(f"order {number} of run {run} is missing, the later ones wait for it (or do your routes send it elsewhere?): pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (the run's own folder; a run without one has to be stopped first){begun}", (run, number, "missing"))
                 break
             message, state = json.loads(row[0][0]), row[0][1]
             again, an_exit = EXITS_GO_AGAIN and message["order"]["reduce_only"], message["order"]["leg"] == "exit"
