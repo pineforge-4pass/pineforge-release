@@ -61,6 +61,9 @@ If you want to deal a missing order by hand, type this FIRST, with its number, a
   python3 receiver.py --after DEPLOYMENT NUMBER
 This program leaves the order out then when the loop sends it, and goes on with those behind it. Without that word your
 account has it twice.
+IS IT AN ENTRY, AND DOES ITS EXIT WAIT HERE ALREADY? Then don't deal it by hand, for the exit goes out as soon as you have
+typed that word, ahead of your entry. Have it sent again instead, and both go out in their order.
+(pineforge-live actions --ledger FILE --after 0   shows each order with its number, and whether it is an entry or an exit: "leg")
 The orders are kept in orders.db, in the folder in which you start it, those of all runs that send here. Leave it there. Only for
 a trial without real orders, and if no other run sends here: take it away to try the same run again.
 """
