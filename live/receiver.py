@@ -39,6 +39,9 @@ arrives here.
   python3 receiver.py --unsigned [address:port]        for a run that signs nothing: then whoever reaches it can send orders
   python3 receiver.py --after DEPLOYMENT NUMBER        for a run that is going on: your account has had its orders up to this number
 DEPLOYMENT is the run's own name: this program shows it when the first order of a run comes.
+A RUN BEGUN ANEW, with a new ledger, counts from 1 again: write another ending behind the address in its line, such as
+http://127.0.0.1:8787/2. To this program that is another run. Without it a run begun anew inside the same bar has the old
+one's name, and this program takes its first orders for ones that it has had and leaves them out.
 Several runs can send to one receiver. A second one needs a folder of its own: in the same folder it doesn't start.
 It needs every order of a run: if the rules of a routes file send some of them elsewhere, it waits for them for good.
 An order that didn't arrive shows when the next one comes. IF IT WAS THE LAST ONE NOTHING SHOWS IT, and your account stays
