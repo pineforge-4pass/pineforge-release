@@ -15,6 +15,12 @@ spec = importlib.util.spec_from_file_location("receiver", sys.argv[1])
 receiver = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(receiver)
 def act(message):
+    if message["order"]["contracts"] == 18 and not os.path.exists("line.txt"):
+        raise receiver.NotSent("no line")
+    if message["deployment"] != "test":
+        with open("others.txt", "a") as file:
+            file.write(f"{message['sequence']}\\n")
+        return
     with open("acted.txt", "a") as file:
         file.write(f"{message['sequence']}\\n")
     with open("units.txt", "a") as file:
@@ -79,10 +85,10 @@ class Running:
         expect(done.returncode == 0, right, f"{' '.join(words)}: {done.stdout}{done.stderr}")
         return done.stderr
 
-    def send(self, number, word=WORD, contracts=1, exit_of=None, signature=None):
+    def send(self, number, word=WORD, contracts=1, exit_of=None, signature=None, run="test"):
         """odd numbers are exits, each of the entry in front of it, even ones entries; or the exit of another entry"""
         side, an_exit = "sell" if (number - 1) // 2 % 2 == 0 else "buy", number % 2 == 1 or exit_of is not None
-        body = json.dumps({"deployment": "test", "sequence": number, "timestamp": number, "symbol": "TEST", "order": {
+        body = json.dumps({"deployment": run, "sequence": number, "timestamp": number, "symbol": "TEST", "order": {
             "leg": "exit" if an_exit else "entry", "action": side, "contracts": contracts, "reduce_only": an_exit, "entry_incarnation": exit_of or number - number % 2 or 1}}).encode()
         signature = signature or "sha256=" + hmac.new(word.encode(), body, hashlib.sha256).hexdigest()
         request = urllib.request.Request(f"http://{self.address}:{self.port}/", body, {"X-PineForge-Signature": signature})
@@ -105,6 +111,10 @@ class Running:
 
     def acted(self):
         file = self.folder / "acted.txt"
+        return [int(line) for line in file.read_text().split()] if file.exists() else []
+
+    def others(self):   # what has gone out of other runs
+        file = self.folder / "others.txt"
         return [int(line) for line in file.read_text().split()] if file.exists() else []
 
     def units(self):   # number:units of each order that act() was given
@@ -164,7 +174,7 @@ def put_in_front_of_a_run_that_is_going_on(folder):
     until(lambda: run.done() == 2, "order 8")
     expect(run.acted(), [8], "only what lies behind order 7")
     expect(run.done("waiting"), 0, "orders 7 and 6 are left alone")
-    until(lambda: "Have you begun a new ledger?" in run.cries(), "it says that it leaves orders 7 and 6 alone")
+    until(lambda: "HAVE YOU BEGUN THE RUN ANEW?" in run.cries(), "it says that it leaves orders 7 and 6 out")
     expect(len(run.cries().splitlines()), 1, "and says it once")
     run.end()
 
@@ -179,6 +189,8 @@ def a_new_ledger(folder):
     expect(run.send(5), 409, "the same when it is started again")
     time.sleep(0.3)
     expect(run.acted(), [1, 2, 3], "nothing goes out")
+    until(lambda: "RUN test HAS BEGUN ANEW" in run.cries(), "it says so")
+    expect([word in run.cries() for word in ("another ending behind the address", "--after test 999999", "take the orders.db")], [True, True, False], "and the way out, which leaves the other runs' numbers alone")
     run.end()
 
 
@@ -209,6 +221,7 @@ def nobody_knows(folder, contracts, how, after, **switch):
         run.end()
         run.start()
     until(lambda: "NOBODY KNOWS" in run.cries(), "it says that nobody knows")
+    expect([word in run.cries() for word in ("look once more", "--after test 999999")], [True, True], "that one look isn't enough, and what to type if the run was begun anew since")
     expect(run.send(4), 200, "one more order, it looks at once")
     time.sleep(0.3)
     expect(run.acted(), [1, 2], "order 2 is not sent again, and nothing passes it")
@@ -240,6 +253,7 @@ def the_exits_of_a_refused_entry(folder):
     until(lambda: run.done() == 3, "orders 1, 5 and 6")
     expect(run.acted(), [1, 2, 5, 6], "the exits of order 2 are left out, nothing else")
     until(lambda: run.cries().count("is left out") == 2, "it says it of both")
+    expect("don't deal it by hand" in run.cries(), True, "and that nobody would close an entry that is dealt by hand now")
     run.end()
 
 
@@ -267,10 +281,82 @@ def after_typed_at_a_run_that_has_begun_anew(folder):
     expect([run.send(n) for n in (1, 2, 3)], [200] * 3, "three orders")
     until(lambda: run.done() == 3, "all three")
     expect([run.send(1, contracts=2), run.send(2, contracts=2)], [409] * 2, "a new ledger begins with other orders")
-    expect("has begun anew" in run.type("--after", "test", "1", right=False), True, "--after says no, and why")
+    expect([word in run.type("--after", "test", "1", right=False) for word in ("has begun anew", "999999", "take the orders.db")], [True, True, False], "--after says no, why, and what to type")
     expect(run.send(2, contracts=2), 409, "nothing of the new run is taken")
     time.sleep(0.3)
     expect(run.acted(), [1, 2, 3], "and nothing goes out")
+    expect([run.send(n, run="other") for n in (1, 2)], [200, 200], "another run at the same receiver")
+    until(lambda: run.others() == [1, 2], "it goes on")
+    run.type("--after", "test", "999999")
+    run.end()
+    (run.folder / "cries.txt").write_text("")
+    run.start()
+    expect([run.send(3, contracts=2), run.send(4, contracts=2), run.send(1), run.send(3, run="other")], [200] * 4, "both runs once more, behind that word")
+    until(lambda: run.others() == [1, 2, 3], "the other run goes on")
+    until(lambda: "HAVE YOU BEGUN THE RUN ANEW?" in run.cries(), "it says that it leaves them out")
+    time.sleep(1.2)
+    expect([run.acted(), "HAS BEGUN ANEW" in run.cries()], [[1, 2, 3], False], "nothing of the old name goes out, and the message has ended")
+    run.end()
+
+
+def the_old_run_waits_here_while_a_new_one_begins(folder):
+    for how, orders, comes in (("missing", ((1, 1), (3, 1), (4, 1)), "is missing"), ("nobody knows", ((1, 1), (2, 13), (3, 1)), "NOBODY KNOWS"), ("no line", ((1, 1), (2, 18), (3, 1)), "has not left")):
+        there = Path(folder) / how
+        there.mkdir()
+        run = Running(there)
+        expect([run.send(n, contracts=c) for n, c in orders], [200] * 3, f"{how}: three orders of the old run")
+        until(lambda: run.done() == 1, f"{how}: the first one is done")
+        if how == "missing":   # it says so behind twenty seconds: they have passed
+            run.end()
+            book = sqlite3.connect(there / "orders.db")
+            book.execute("update orders set came = came - 60")
+            book.commit()
+            book.close()
+            run.start()
+        until(lambda: comes in run.cries(), f"{how}: it says so")
+        expect(how == "no line" or "--after test 999999" in run.cries(), True, f"{how}: and what to type if the run was begun anew")
+        before = run.acted()
+        run.type("--after", "test", "999999")
+        (there / "line.txt").touch()
+        expect([run.send(2), run.send(5), run.send(1, run="test-2"), run.send(2, run="test-2")], [200] * 4, f"{how}: the missing one comes, the line is back, the new run begins")
+        until(lambda: run.others() == [1, 2], f"{how}: the new run's orders go out")
+        time.sleep(1.2)
+        expect(run.acted(), before, f"{how}: nothing of the old run beside them")
+        run.end()
+
+
+def dealt_by_hand_while_the_line_is_down(folder):
+    run = Running(folder)
+    expect([run.send(1), run.send(2, contracts=18), run.send(3)], [200] * 3, "the line is down at order 2")
+    until(lambda: "has not left" in run.cries(), "it says so")
+    expect([word in run.cries() for word in ("DON'T DEAL IT BY HAND", "--after test 2")], [True, True], "that it goes out by itself, and what to type first")
+    run.type("--after", "test", "2")
+    (run.folder / "line.txt").touch()
+    until(lambda: run.acted() == [1, 3], "order 3 goes out, order 2 doesn't")
+    time.sleep(1.2)
+    expect(run.acted(), [1, 3], "nor later")
+    run.end()
+
+
+def the_same_order_once_more(folder):
+    run = Running(folder)
+    shown = lambda: (Path(folder) / "shown.txt").read_text()
+    expect([run.send(1), run.send(2)], [200, 200], "two orders")
+    until(lambda: run.done() == 2, "both")
+    expect([run.send(2), run.send(1)], [200, 200], "both once more, word for word, within seconds")
+    until(lambda: all(f"order {n} of run test has come once more" in shown() for n in (1, 2)), "the screen says so for each")
+    expect("ONCE MORE" in run.cries(), False, "nobody is woken for a try again")
+    run.end()
+    book = sqlite3.connect(Path(folder) / "orders.db")
+    book.execute("update orders set came = came - 3600")
+    book.commit()
+    book.close()
+    run.start()
+    expect([run.send(2), run.send(1)], [200, 200], "an hour later: a run begun anew inside the same bar has the old one's name, and its number 1 is the old one's to the letter")
+    until(lambda: "ORDER 1 OF RUN test HAS COME ONCE MORE, 60 minutes behind the first time" in run.cries(), "somebody is woken")
+    expect("another ending behind the address" in run.cries(), True, "and told what to do")
+    expect(run.cries().count("ONCE MORE,"), 1, "once, and not for order 2")
+    expect(run.acted(), [1, 2], "each has gone out once")
     run.end()
 
 
@@ -400,7 +486,7 @@ def a_book_of_the_first_form(folder):
 SCENES = (ended_when_the_exit_comes, ended_while_an_order_waits, put_in_front_of_a_run_that_is_going_on, a_new_ledger, after_typed_late, act_fails_behind_the_order, ended_while_act_runs, exits_go_again_by_themselves,
           an_entry_waits_with_the_switch_on, an_entry_that_nobody_wants_any_more, the_exits_of_a_refused_entry, a_cry_that_hangs, a_second_one_in_the_same_folder, after_typed_at_a_run_that_has_begun_anew,
           a_signature_in_other_signs, only_a_part_of_an_entry_went_in, nothing_of_an_entry_went_in, an_exit_that_is_filled_in_part, more_than_was_asked_for, parts_that_add_up_to_the_whole, typed_while_act_runs,
-          an_exit_typed_as_done_while_act_runs, typed_between_the_end_and_the_next_start, somebody_keeps_the_lock, a_book_of_the_first_form)
+          an_exit_typed_as_done_while_act_runs, typed_between_the_end_and_the_next_start, somebody_keeps_the_lock, a_book_of_the_first_form, the_old_run_waits_here_while_a_new_one_begins, dealt_by_hand_while_the_line_is_down, the_same_order_once_more)
 
 
 def play(scene):
