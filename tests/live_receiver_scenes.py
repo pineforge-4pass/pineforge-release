@@ -338,6 +338,28 @@ def dealt_by_hand_while_the_line_is_down(folder):
     run.end()
 
 
+def the_word_in_another_folder_or_with_a_wrong_name(folder):
+    here, elsewhere = Path(folder) / "here", Path(folder) / "elsewhere"
+    here.mkdir()
+    elsewhere.mkdir()
+    run = Running(here)
+    expect([run.send(1), run.send(2, contracts=18), run.send(3)], [200] * 3, "order 2 waits for the line")
+    until(lambda: "has not left" in run.cries(), "it says so")
+    said = run.type("--after", "tes", "999999", right=False)
+    expect([word in said for word in ("NOTHING IS TAKEN BACK", "known here: test")], [True, True], "a sign too few: it says no, and which names it knows")
+    run.folder = elsewhere
+    (elsewhere / "start.py").write_text(START)
+    said = run.type("--after", "test", "999999", right=False)
+    expect([word in said for word in ("NOTHING IS TAKEN BACK", "receiver's own folder", "known here: none")], [True, True, True], "another folder: it says no")
+    run.folder = here
+    expect(run.done("waiting") + run.done("sending") >= 1, True, "order 2 waits still, as it said")
+    run.type("--after", "test", "999999")
+    (here / "line.txt").touch()
+    time.sleep(1.5)
+    expect(run.acted(), [1], "with the whole name in the right folder nothing goes out any more")
+    run.end()
+
+
 def the_same_order_once_more(folder):
     run = Running(folder)
     shown = lambda: (Path(folder) / "shown.txt").read_text()
@@ -486,7 +508,7 @@ def a_book_of_the_first_form(folder):
 SCENES = (ended_when_the_exit_comes, ended_while_an_order_waits, put_in_front_of_a_run_that_is_going_on, a_new_ledger, after_typed_late, act_fails_behind_the_order, ended_while_act_runs, exits_go_again_by_themselves,
           an_entry_waits_with_the_switch_on, an_entry_that_nobody_wants_any_more, the_exits_of_a_refused_entry, a_cry_that_hangs, a_second_one_in_the_same_folder, after_typed_at_a_run_that_has_begun_anew,
           a_signature_in_other_signs, only_a_part_of_an_entry_went_in, nothing_of_an_entry_went_in, an_exit_that_is_filled_in_part, more_than_was_asked_for, parts_that_add_up_to_the_whole, typed_while_act_runs,
-          an_exit_typed_as_done_while_act_runs, typed_between_the_end_and_the_next_start, somebody_keeps_the_lock, a_book_of_the_first_form, the_old_run_waits_here_while_a_new_one_begins, dealt_by_hand_while_the_line_is_down, the_same_order_once_more)
+          an_exit_typed_as_done_while_act_runs, typed_between_the_end_and_the_next_start, somebody_keeps_the_lock, a_book_of_the_first_form, the_old_run_waits_here_while_a_new_one_begins, dealt_by_hand_while_the_line_is_down, the_word_in_another_folder_or_with_a_wrong_name, the_same_order_once_more)
 
 
 def play(scene):

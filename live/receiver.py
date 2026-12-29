@@ -45,10 +45,11 @@ A RUN THAT YOU BEGIN ANEW: do it by steps 3 and 5 of https://github.com/pineforg
 a new ledger alone every order since the end of your history comes once more. It counts from 1 again, so write another ending
 behind the address in its line, such as http://127.0.0.1:8787/2: to this program that is another run. Without it a run begun
 anew inside the same bar has the old one's name, and its first orders are taken for ones that were here already.
-BEFORE IT BEGINS type this in a second window, in this folder, with the old run's name:
+AS SOON AS YOU HAVE STOPPED THE OLD RUN, before you look into your account, type this in a second window, in this folder, with
+the old run's name, all its 64 signs:
   python3 receiver.py --after DEPLOYMENT 999999
-What of the old run still waits here never goes out then. Without it, it goes out beside the new ones: as soon as a missing one
-comes, or your broker's line is back.
+What of the old run still waits here never goes out then. Without it, it goes out as soon as a missing one comes or your
+broker's line is back, also when you have compared your account already, and beside the new run's orders.
 Several runs can send to one receiver. A second one needs a folder of its own: in the same folder it doesn't start.
 It needs every order of a run: if the rules of a routes file send some of them elsewhere, it waits for them for good.
 An order that didn't arrive shows when the next one comes. IF IT WAS THE LAST ONE NOTHING SHOWS IT, and your account stays
@@ -295,6 +296,10 @@ def typed(what, run, number, filled=None):
     except sqlite3.OperationalError:
         sys.exit("act() is still busy with an order: wait until it has come back, or end the program first, then type this again")
     if what == "--after":
+        known = ask("select 1 from orders where run = ? limit 1", run)
+        if number >= 999999 and not known:
+            sys.exit(f"NOTHING OF RUN {run} WAITS HERE, AND NOTHING IS TAKEN BACK: none of its orders has ever come into the orders.db in {os.getcwd()}. Is this the receiver's own folder, and is the name whole, with all its 64 signs? "
+                     f"Runs that are known here: {', '.join(name for (name,) in ask('select distinct run from orders')) or 'none'}")
         if ask("select 1 from orders where run = ? and state = 'another'", run) and number < 999999:
             sys.exit(f"run {run} has begun anew under its old name, so its numbers stand here twice and none of them helps: {ANEW}. Then type: {typed_as(run, 999999)}")
         with one_at_a_time:
@@ -305,6 +310,8 @@ def typed(what, run, number, filled=None):
             ask("insert or ignore into orders values (?, ?, '', 'done', 0)", run, number)
             ask("update orders set state = 'done' where run = ? and number <= ?", run, number)
             ask("commit")
+        if not known:   # right in front of a run that goes on; else the wrong folder or the wrong name
+            print(f"No order of run {run} has come here yet. That is right if you put this program in front of a run that goes on; if not, look at the folder and at the name: else nothing is held back")
         return print(f"run {run}: its orders up to {number} count as done, in the orders.db in {os.getcwd()}")
     row = ask("select body from orders where run = ? and number = ? and state = 'sending'", run, number)
     if not row:
