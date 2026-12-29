@@ -33,6 +33,9 @@ routes file "secret_env": "MY_WEBHOOK_SECRET" stands in that file, and the addre
   MY_WEBHOOK_SECRET='a long word of your own' python3 receiver.py [address:port]        without an address 127.0.0.1:8787
   MY_WEBHOOK_SECRET='a long word of your own' pineforge-live run ... --ledger FILE --control-dir FOLDER \
       --webhook-url http://127.0.0.1:8787 --allow-insecure-http --webhook-secret-env MY_WEBHOOK_SECRET
+Do you start the run with `bash live.sh`, as in lesson 6? Then write --network host -e MY_WEBHOOK_SECRET behind
+`docker run --rm -i` in it: inside the container 127.0.0.1 is the container itself, and without the first word no order
+arrives here.
   python3 receiver.py --unsigned [address:port]        for a run that signs nothing: then whoever reaches it can send orders
   python3 receiver.py --after DEPLOYMENT NUMBER        for a run that is going on: your account has had its orders up to this number
 DEPLOYMENT is the run's own name: this program shows it when the first order of a run comes.
