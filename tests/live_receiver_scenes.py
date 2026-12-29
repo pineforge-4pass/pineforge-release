@@ -83,7 +83,7 @@ class Running:
     def type(self, *words, right=True):
         done = subprocess.run([sys.executable, "start.py", str(RECEIVER), *words], cwd=self.folder, capture_output=True, text=True)
         expect(done.returncode == 0, right, f"{' '.join(words)}: {done.stdout}{done.stderr}")
-        return done.stderr
+        return done.stdout + done.stderr
 
     def send(self, number, word=WORD, contracts=1, exit_of=None, signature=None, run="test"):
         """odd numbers are exits, each of the entry in front of it, even ones entries; or the exit of another entry"""
@@ -174,7 +174,7 @@ def put_in_front_of_a_run_that_is_going_on(folder):
     until(lambda: run.done() == 2, "order 8")
     expect(run.acted(), [8], "only what lies behind order 7")
     expect(run.done("waiting"), 0, "orders 7 and 6 are left alone")
-    until(lambda: "HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER?" in run.cries(), "it says that it leaves orders 7 and 6 out")
+    until(lambda: "HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER AND THE SAME ADDRESS?" in run.cries(), "it says that it leaves orders 7 and 6 out")
     expect(len(run.cries().splitlines()), 1, "and says it once")
     run.end()
 
@@ -225,7 +225,8 @@ def nobody_knows(folder, contracts, how, after, **switch):
     expect(run.send(4), 200, "one more order, it looks at once")
     time.sleep(0.3)
     expect(run.acted(), [1, 2], "order 2 is not sent again, and nothing passes it")
-    run.type(how, "test", "2")
+    said = run.type(how, "test", "2")
+    expect({"--done": f"counts as filled, with {contracts} units", "--again": "goes out once more", "--leave": "is left out for good"}[how] in said, True, f"{how} says that it has been taken")
     until(lambda: run.acted() == after, f"{how}: {after}")
     silent.close()
     run.end()
@@ -293,7 +294,7 @@ def after_typed_at_a_run_that_has_begun_anew(folder):
     run.start()
     expect([run.send(3, contracts=2), run.send(4, contracts=2), run.send(1), run.send(3, run="other")], [200] * 4, "both runs once more, behind that word")
     until(lambda: run.others() == [1, 2, 3], "the other run goes on")
-    until(lambda: "HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER?" in run.cries(), "it says that it leaves them out")
+    until(lambda: "HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER AND THE SAME ADDRESS?" in run.cries(), "it says that it leaves them out")
     time.sleep(1.2)
     expect([run.acted(), "HAS BEGUN ANEW" in run.cries()], [[1, 2, 3], False], "nothing of the old name goes out, and the message has ended")
     run.end()

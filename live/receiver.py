@@ -189,7 +189,7 @@ def act_in_turn():
                 if first and time.time() - since > 20:
                     tell(f"order {number} of run {run} is missing, the later ones wait for it. HAVE YOU BEGUN THIS RUN ANEW SINCE, WITH A NEW LEDGER? Then type, in {os.getcwd()}: {typed_as(run, 999999)}   (else these go out beside the new run's). "
                          f"HAS YOUR ACCOUNT HAD THIS RUN'S ORDERS UP TO {first - 1} ALREADY, by another program or by hand? Then type: {typed_as(run, first - 1)}   (those that wait go out then; with a higher number those up to it are left out). "
-                         f"IF NEITHER IS SO, have the missing one sent again: pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (the run's own folder; a run without one has to be stopped first; if your routes send that order elsewhere, it never comes)", (run, number, "missing"))
+                         f"IF NEITHER IS SO, have the missing one sent again: pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (type it in the folder of the run's ledger; FILE is what stands behind --ledger in the run's line, FOLDER what stands behind --control-dir; a run without --control-dir has to be stopped first, and this line goes without it; if your routes send that order elsewhere, it never comes)", (run, number, "missing"))
                 break
             message, state = json.loads(row[0][0]), row[0][1]
             again, an_exit = EXITS_GO_AGAIN and message["order"]["reduce_only"], message["order"]["leg"] == "exit"
@@ -269,11 +269,11 @@ class Receiver(BaseHTTPRequestHandler):
             news.set()
             return self.answer(409)
         if number <= last and not (kept and kept[0][0]):
-            tell(f"run {run}: orders from before your --after come once more, I leave them out. HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER? Then its first orders are left out as well: {ANEW}")
+            tell(f"run {run}: orders from before your --after come once more, I leave them out. HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER AND THE SAME ADDRESS? Then its first orders are left out as well: {ANEW}")
         elif kept:   # word for word the one that is here already: a try again, or a run begun anew inside the same bar, which has the old one's name
             print(f"order {number} of run {run} has come once more, word for word: it goes out only once", flush=True)
             if number == 1 and time.time() - kept[0][1] > 60:   # a try again comes within seconds
-                tell(f"ORDER 1 OF RUN {run} HAS COME ONCE MORE, {(time.time() - kept[0][1]) / 60:.0f} minutes behind the first time, and I leave it out. HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER? Then it has the old one's name, and your account lacks this order: {ANEW}")
+                tell(f"ORDER 1 OF RUN {run} HAS COME ONCE MORE, {(time.time() - kept[0][1]) / 60:.0f} minutes behind the first time, and I leave it out. HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER AND THE SAME ADDRESS? Then it has the old one's name, and your account lacks this order: {ANEW}")
         self.answer(200)
         news.set()
         if new:
@@ -320,12 +320,15 @@ def typed(what, run, number, filled=None):
     if not row:
         sys.exit(f"order {number} of run {run} isn't one of which nobody knows, by the orders.db in {os.getcwd()}")
     if what == "--again":
-        return ask("update orders set state = 'waiting' where run = ? and number = ?", run, number)
+        ask("update orders set state = 'waiting' where run = ? and number = ?", run, number)
+        return print(f"order {number} of run {run} goes out once more, as soon as this program runs")
     order = json.loads(row[0][0])["order"]
     units = there(run, order)
     if what == "--done" and (filled or 0) > units:
         sys.exit(f"order {number} of run {run} was one of {units:.12g} units")
-    settle(run, number, "done" if what == "--done" else "refused", order, 0 if what == "--leave" else units if filled is None else filled)
+    units = units if filled is None else filled
+    settle(run, number, "done" if what == "--done" else "refused", order, 0 if what == "--leave" else units)
+    print(f"order {number} of run {run} " + ("is left out for good" if what == "--leave" else f"counts as filled, with {units:.12g} units") + ": the next one goes out")
 
 
 def main(words):
