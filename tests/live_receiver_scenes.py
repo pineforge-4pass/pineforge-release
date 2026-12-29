@@ -174,7 +174,7 @@ def put_in_front_of_a_run_that_is_going_on(folder):
     until(lambda: run.done() == 2, "order 8")
     expect(run.acted(), [8], "only what lies behind order 7")
     expect(run.done("waiting"), 0, "orders 7 and 6 are left alone")
-    until(lambda: "HAVE YOU BEGUN THE RUN ANEW?" in run.cries(), "it says that it leaves orders 7 and 6 out")
+    until(lambda: "HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER?" in run.cries(), "it says that it leaves orders 7 and 6 out")
     expect(len(run.cries().splitlines()), 1, "and says it once")
     run.end()
 
@@ -293,7 +293,7 @@ def after_typed_at_a_run_that_has_begun_anew(folder):
     run.start()
     expect([run.send(3, contracts=2), run.send(4, contracts=2), run.send(1), run.send(3, run="other")], [200] * 4, "both runs once more, behind that word")
     until(lambda: run.others() == [1, 2, 3], "the other run goes on")
-    until(lambda: "HAVE YOU BEGUN THE RUN ANEW?" in run.cries(), "it says that it leaves them out")
+    until(lambda: "HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER?" in run.cries(), "it says that it leaves them out")
     time.sleep(1.2)
     expect([run.acted(), "HAS BEGUN ANEW" in run.cries()], [[1, 2, 3], False], "nothing of the old name goes out, and the message has ended")
     run.end()

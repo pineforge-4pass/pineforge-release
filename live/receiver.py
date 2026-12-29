@@ -184,18 +184,18 @@ def act_in_turn():
             if not row:   # the next number isn't there: either all are done, or one is missing
                 first, since = ask("select min(number), min(came) from orders where run = ? and state = 'waiting' and number > ?", run, number)[0]
                 if first and time.time() - since > 20:
-                    tell(f"order {number} of run {run} is missing, the later ones wait for it. HAVE YOU BEGUN THIS RUN ANEW SINCE? Then type, in {os.getcwd()}: {typed_as(run, 999999)}   (else these go out beside the new run's). "
+                    tell(f"order {number} of run {run} is missing, the later ones wait for it. HAVE YOU BEGUN THIS RUN ANEW SINCE, WITH A NEW LEDGER? Then type, in {os.getcwd()}: {typed_as(run, 999999)}   (else these go out beside the new run's). "
                          f"HAS YOUR ACCOUNT HAD THIS RUN'S ORDERS UP TO {first - 1} ALREADY, by another program or by hand? Then type: {typed_as(run, first - 1)}   (those that wait go out then; with a higher number those up to it are left out). "
                          f"IF NEITHER IS SO, have the missing one sent again: pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (the run's own folder; a run without one has to be stopped first; if your routes send that order elsewhere, it never comes)", (run, number, "missing"))
                 break
             message, state = json.loads(row[0][0]), row[0][1]
             again, an_exit = EXITS_GO_AGAIN and message["order"]["reduce_only"], message["order"]["leg"] == "exit"
             if state == "sending" and not again:
-                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. HAVE YOU BEGUN THIS RUN ANEW SINCE? Then type nothing but this, in {os.getcwd()}: {typed_as(run, 999999)}   Else look there, wait half a minute, or as long as your program and your broker can need, and look once more, for some show an order late. Then type: python3 receiver.py --done {run} {number}   if it has it (and the units behind it, if only a part was filled), or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more", (run, number, "nobody knows"))
+                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. HAVE YOU BEGUN THIS RUN ANEW SINCE, WITH A NEW LEDGER? Then type nothing but this, in {os.getcwd()}: {typed_as(run, 999999)}   Else look there, wait half a minute, or as long as your program and your broker can need, and look once more, for some show an order late. Then type: python3 receiver.py --done {run} {number}   if it has it (and the units behind it, if only a part was filled), or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more", (run, number, "nobody knows"))
                 break
             if state == "sending" and time.time() - tried.get(run, 0) < SECONDS_BETWEEN:
                 break
-            by_hand = f"DON'T DEAL IT BY HAND BESIDE THIS, it would go out as well: type this first, in {os.getcwd()}: {typed_as(run, number)}   (or with 999999, if you have begun this run anew since)"
+            by_hand = f"DON'T DEAL IT BY HAND BESIDE THIS, it would go out as well: type this first, in {os.getcwd()}: {typed_as(run, number)}   (or with 999999, if you have begun this run anew since, with a new ledger)"
             order, units = message["order"], there(run, message["order"])
             if units <= 0:
                 tell(f"order {number} of run {run} is left out: it is an exit, and your account has nothing of its entry: that was refused, or what went in is closed already")
@@ -266,11 +266,11 @@ class Receiver(BaseHTTPRequestHandler):
             news.set()
             return self.answer(409)
         if number <= last and not (kept and kept[0][0]):
-            tell(f"run {run}: orders from before your --after come once more, I leave them out. HAVE YOU BEGUN THE RUN ANEW? Then its first orders are left out as well: {ANEW}")
+            tell(f"run {run}: orders from before your --after come once more, I leave them out. HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER? Then its first orders are left out as well: {ANEW}")
         elif kept:   # word for word the one that is here already: a try again, or a run begun anew inside the same bar, which has the old one's name
             print(f"order {number} of run {run} has come once more, word for word: it goes out only once", flush=True)
             if number == 1 and time.time() - kept[0][1] > 60:   # a try again comes within seconds
-                tell(f"ORDER 1 OF RUN {run} HAS COME ONCE MORE, {(time.time() - kept[0][1]) / 60:.0f} minutes behind the first time, and I leave it out. HAVE YOU BEGUN THE RUN ANEW? Then it has the old one's name, and your account lacks this order: {ANEW}")
+                tell(f"ORDER 1 OF RUN {run} HAS COME ONCE MORE, {(time.time() - kept[0][1]) / 60:.0f} minutes behind the first time, and I leave it out. HAVE YOU BEGUN THE RUN ANEW, WITH A NEW LEDGER? Then it has the old one's name, and your account lacks this order: {ANEW}")
         self.answer(200)
         news.set()
         if new:
