@@ -121,6 +121,19 @@ def typed_as(run, number):
     return f"python3 receiver.py --after {run} {number}"
 
 
+def what_it_is(message):
+    """in front of whatever is said about an order: a phone often shows the first words alone"""
+    order, moment = message["order"], message.get("timestamp")
+    return f"{order['action'].upper()} {order['contracts']:.12g} {message.get('symbol', '')}, {order['leg']}" + (f", price of {time.strftime('%d %b %H:%M', time.gmtime(moment / 1000))} UTC" if moment else "")
+
+
+def hour(moment):
+    return time.strftime("%H:%M:%S", time.localtime(moment))
+
+
+NO_WAY_BACK = "it leaves out every later order of this name, and there is no way back"
+
+
 def tell(text, about=None):
     """at once, and then once a minute as long as it is so"""
     if time.time() - said.get(about or text, 0) >= 60:
@@ -183,22 +196,24 @@ def act_in_turn():
             continue
         while True:
             number = ask("select coalesce(max(number), 0) + 1 from orders where run = ? and state in ('done', 'refused')", run)[0][0]
-            row = ask("select body, state from orders where run = ? and number = ?", run, number)
+            row = ask("select body, state, came from orders where run = ? and number = ?", run, number)
             if not row:   # the next number isn't there: either all are done, or one is missing
                 first, since = ask("select min(number), min(came) from orders where run = ? and state = 'waiting' and number > ?", run, number)[0]
                 if first and time.time() - since > 20:
-                    tell(f"order {number} of run {run} is missing, the later ones wait for it. HAVE YOU BEGUN THIS RUN ANEW SINCE, WITH A NEW LEDGER? Then type, in {os.getcwd()}: {typed_as(run, 999999)}   (else these go out beside the new run's). "
+                    tell(f"order {number} of run {run} is missing, the later ones wait for it. HAVE YOU BEGUN THIS RUN ANEW SINCE ORDER {first} CAME, AT {hour(since)}, WITH A NEW LEDGER? Then type, in {os.getcwd()}: {typed_as(run, 999999)}   (else these go out beside the new run's; {NO_WAY_BACK}). "
                          f"HAS YOUR ACCOUNT HAD THIS RUN'S ORDERS UP TO {first - 1} ALREADY, by another program or by hand? Then type: {typed_as(run, first - 1)}   (those that wait go out then; with a higher number those up to it are left out). "
                          f"IF NEITHER IS SO, have the missing one sent again: pineforge-live redeliver --ledger FILE --deployment {run} --target default --failed-only --control-dir FOLDER   (type it in the folder of the run's ledger; FILE is what stands behind --ledger in the run's line, FOLDER what stands behind --control-dir; a run without --control-dir has to be stopped first, and this line goes without it; if your routes send that order elsewhere, it never comes)", (run, number, "missing"))
                 break
             message, state = json.loads(row[0][0]), row[0][1]
             again, an_exit = EXITS_GO_AGAIN and message["order"]["reduce_only"], message["order"]["leg"] == "exit"
             if state == "sending" and not again:
-                tell(f"ORDER {number} OF RUN {run}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. HAVE YOU BEGUN THIS RUN ANEW SINCE, WITH A NEW LEDGER? Then type nothing but this, in {os.getcwd()}: {typed_as(run, 999999)}   Else look there, wait half a minute, or as long as your program and your broker can need, and look once more, for some show an order late. Then type: python3 receiver.py --done {run} {number}   if it has it (and the units behind it, if only a part was filled), or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more", (run, number, "nobody knows"))
+                tell(f"ORDER {number}, {what_it_is(message)}, which came here at {hour(row[0][2])}: NOBODY KNOWS WHETHER YOUR BROKER HAS IT, and nothing behind it goes out, no exit either. Look there, wait half a minute, or as long as your program and your broker can need, and look once more, for some show an order late. "
+                     f"Then type, in {os.getcwd()}: python3 receiver.py --done {run} {number}   if it has it (and the units behind it, if only a part was filled), or --again {run} {number}   if it hasn't, or --leave {run} {number}   if it hasn't and you don't want it any more. "
+                     f"NONE OF THESE THREE IF YOU HAVE BEGUN THIS RUN ANEW SINCE THIS ORDER CAME, WITH A NEW LEDGER: then {typed_as(run, 999999)}   ({NO_WAY_BACK})", (run, number, "nobody knows"))
                 break
             if state == "sending" and time.time() - tried.get(run, 0) < SECONDS_BETWEEN:
                 break
-            by_hand = f"DON'T DEAL IT BY HAND BESIDE THIS, it would go out as well: type this first, in {os.getcwd()}: {typed_as(run, number)}   (or with 999999, if you have begun this run anew since, with a new ledger)"
+            by_hand = f"DON'T DEAL IT BY HAND BESIDE THIS, it would go out as well: type this first, in {os.getcwd()}: {typed_as(run, number)}   (or with 999999, if you have begun this run anew since this order came, with a new ledger: {NO_WAY_BACK})"
             order, units = message["order"], there(run, message["order"])
             if units <= 0:
                 tell(f"order {number} of run {run} is left out: it is an exit, and your account has nothing of its entry: that was refused, or what went in is closed already")
@@ -305,6 +320,7 @@ def typed(what, run, number, filled=None):
                      f"Runs that are known here: {', '.join(name for (name,) in ask('select distinct run from orders')) or 'none'}")
         if ask("select 1 from orders where run = ? and state = 'another'", run) and number < 999999:
             sys.exit(f"run {run} has begun anew under its old name, so its numbers stand here twice and none of them helps: {ANEW}. Then type: {typed_as(run, 999999)}")
+        last = ask("select max(came) from orders where run = ? and body != ''", run)[0][0]
         with one_at_a_time:
             ask("begin immediate")   # an order that comes meanwhile waits for the whole of it
             if number >= 999999:   # nothing of this name any more: with its bodies gone none of its orders is "another one"
@@ -315,7 +331,10 @@ def typed(what, run, number, filled=None):
             ask("commit")
         if not known:   # right in front of a run that goes on; else the wrong folder or the wrong name
             print(f"No order of run {run} has come here yet. That is right if you put this program in front of a run that goes on; if not, look at the folder and at the name: else nothing is held back")
-        return print(f"run {run}: its orders up to {number} count as done, in the orders.db in {os.getcwd()}")
+        print(f"run {run}: its orders up to {number} count as done, in the orders.db in {os.getcwd()}")
+        if number >= 999999 and last:
+            print(f"Nothing of this name goes out any more, and there is no way back. Its last order came {time.time() - last:.0f} seconds ago. IS THIS THE RUN THAT GOES ON NOW? Then {ANEW}")
+        return
     row = ask("select body from orders where run = ? and number = ? and state = 'sending'", run, number)
     if not row:
         sys.exit(f"order {number} of run {run} isn't one of which nobody knows, by the orders.db in {os.getcwd()}")
