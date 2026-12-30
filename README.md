@@ -244,7 +244,10 @@ docker run --rm -v "$PWD/compiled-2.0.3:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.c
   with many values for its inputs. The first step is
   `docker run --rm ghcr.io/pineforge-4pass/pineforge-release hpo compile --help`.
   Then run a search in the folder that holds your study (Linux, a Mac, or WSL on
-  Windows):
+  Windows). **Does your script use `timestamp`? Then write `"workers": 1` under
+  `"execution"` in the study file first:** with more, the setting that comes out as the
+  best may be a wrong one
+  ([why](https://github.com/pineforge-4pass/pineforge-hpo/releases/tag/v2.0.3)).
 
   ```bash
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work \
