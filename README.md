@@ -48,13 +48,13 @@ the engine that has run, as `version_string`.
 one time, into a folder that has the version in its name:
 
 ```bash
-mkdir compiled-2.0.2
+mkdir compiled-2.0.3
 docker run --rm --user "$(id -u):$(id -g)" \
   -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work \
   -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
-  -v "$PWD/compiled-2.0.2:/work" \
-  ghcr.io/pineforge-4pass/pineforge-release:2.0.2
+  -v "$PWD/compiled-2.0.3:/work" \
+  ghcr.io/pineforge-4pass/pineforge-release:2.0.3
 ```
 
 On Linux `--user` is needed: without it the image can't write into your folder. Then run it
@@ -62,10 +62,10 @@ from there. In our test that took 0.28 seconds each time, in place of 5.0:
 
 ```bash
 docker run --rm \
-  -v "$PWD/compiled-2.0.2:/work:ro" \
+  -v "$PWD/compiled-2.0.3:/work:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
   --entrypoint /opt/pineforge/bin/pineforge-run \
-  ghcr.io/pineforge-4pass/pineforge-release:2.0.2 \
+  ghcr.io/pineforge-4pass/pineforge-release:2.0.3 \
   --so /work/strategy.so --ohlcv /in/ohlcv.csv > report.json
 ```
 
@@ -79,10 +79,12 @@ or `--syminfo /in/market.json` with that file handed in by one more `-v`.
 
 **Compile your strategies again after every update of the image,** and whenever you have
 changed the script, each time into a new folder. A compiled strategy carries the engine
-inside: one from 2.0.0 or 2.0.1 runs in 2.0.2 without a word and goes on calculating with
+inside: one from 2.0.0 or 2.0.1 runs in 2.0.3 without a word and goes on calculating with
 the old engine. One from 1.16.0 is refused, and the reason stands in `report.json`. If you
 always run from the `.pine` file, as in the second block, you only have to fetch the new
-image.
+image. From 2.0.2 to 2.0.3 nothing has to be compiled again: the engine is the same. **Never
+compile a strategy again while it runs live:** its ledger goes on only with the file with
+which it began.
 
 To see a report as a page, with the curve and the list of trades, fetch this one file.
 Open it with a double click and choose your `report.json`. It works without the internet,
@@ -125,10 +127,11 @@ docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
 If something in it is refused, this prints an error with the reason. If there is no
 error, the script is accepted.
 
-**Some forms of a request give a wrong value or an empty array in 2.0.2, and nothing
-warns of it.** If your script calls `request.security()`, look at the first rows of
+**Some forms of a request give a wrong value or an empty array in 2.0.2 and in 2.0.3, whose
+converter is the same, and nothing warns of it.** If your script calls `request.security()`,
+look at the first rows of
 [this list](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867): each
-says how such a call looks and what helps until the next release.
+says how such a call looks and what helps until a new converter comes.
 
 ## Say which market it is
 
@@ -229,9 +232,9 @@ programs can't read. The commands for running a script more than once have no `-
 there:
 
 ```powershell
-mkdir compiled-2.0.2
-docker run --rm -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" -v "$PWD/compiled-2.0.2:/work" ghcr.io/pineforge-4pass/pineforge-release:2.0.2
-docker run --rm -v "$PWD/compiled-2.0.2:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" --entrypoint /opt/pineforge/bin/pineforge-run ghcr.io/pineforge-4pass/pineforge-release:2.0.2 --so /work/strategy.so --ohlcv /in/ohlcv.csv | Set-Content report.json
+mkdir compiled-2.0.3
+docker run --rm -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" -v "$PWD/compiled-2.0.3:/work" ghcr.io/pineforge-4pass/pineforge-release:2.0.3
+docker run --rm -v "$PWD/compiled-2.0.3:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" --entrypoint /opt/pineforge/bin/pineforge-run ghcr.io/pineforge-4pass/pineforge-release:2.0.3 --so /work/strategy.so --ohlcv /in/ohlcv.csv | Set-Content report.json
 ```
 
 ## Find better inputs, ask a question
@@ -240,6 +243,17 @@ docker run --rm -v "$PWD/compiled-2.0.2:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.c
   [`pineforge-hpo`](https://github.com/pineforge-4pass/pineforge-hpo). It runs a script
   with many values for its inputs. The first step is
   `docker run --rm ghcr.io/pineforge-4pass/pineforge-release hpo compile --help`.
+  Then run a search in the folder that holds your study (Linux, a Mac, or WSL on
+  Windows):
+
+  ```bash
+  docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work \
+    ghcr.io/pineforge-4pass/pineforge-release:2.0.3 hpo run study.json --study-dir my-study > /dev/null
+  ```
+
+  The warnings come on the screen; the best settings lie in `my-study/study.json`, under
+  `best`.
+
 - A script that is refused, a result that differs from TradingView, or a question this
   page leaves open: [write to us](https://github.com/pineforge-4pass/pineforge-engine/issues/new/choose).
 
@@ -745,7 +759,7 @@ entrypoint remains `/opt/pineforge/bin/entrypoint.sh`. The guard policy value is
 Use `--target hpo` to build the FULL image with the HPO command. It requires
 `ENGINE_VERSION`, `CODEGEN_VERSION`, `GUARD_POLICY_SETS_SHA256`, `HPO_VERSION`, `HPO_WHEEL_SHA256`,
 `HPO_SDIST_SHA256` and all six toolchain arguments listed below. That image accepts `docker run <image> hpo <subcommand>` for
-`space-info`, `compile`, `run` and `warm-encode`. For example, inspect each
+`space-info`, `compile`, `run`, `walk-forward`, `study` and `warm-encode`. For example, inspect each
 command's inputs with `docker run --rm <image> hpo compile --help`. The HPO
 command has the C++ compiler, Eigen, engine headers and static library needed
 to compile Pine-source studies, and a built `pineforge-hpo-native` runner.
