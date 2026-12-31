@@ -48,13 +48,13 @@ the engine that has run, as `version_string`.
 one time, into a folder that has the version in its name:
 
 ```bash
-mkdir compiled-2.0.3
+mkdir compiled-2.0.4
 docker run --rm --user "$(id -u):$(id -g)" \
   -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work \
   -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
-  -v "$PWD/compiled-2.0.3:/work" \
-  ghcr.io/pineforge-4pass/pineforge-release:2.0.3
+  -v "$PWD/compiled-2.0.4:/work" \
+  ghcr.io/pineforge-4pass/pineforge-release:2.0.4
 ```
 
 On Linux `--user` is needed: without it the image can't write into your folder. Then run it
@@ -62,10 +62,10 @@ from there. In our test that took 0.28 seconds each time, in place of 5.0:
 
 ```bash
 docker run --rm \
-  -v "$PWD/compiled-2.0.3:/work:ro" \
+  -v "$PWD/compiled-2.0.4:/work:ro" \
   -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
   --entrypoint /opt/pineforge/bin/pineforge-run \
-  ghcr.io/pineforge-4pass/pineforge-release:2.0.3 \
+  ghcr.io/pineforge-4pass/pineforge-release:2.0.4 \
   --so /work/strategy.so --ohlcv /in/ohlcv.csv > report.json
 ```
 
@@ -79,10 +79,10 @@ or `--syminfo /in/market.json` with that file handed in by one more `-v`.
 
 **Compile your strategies again after every update of the image,** and whenever you have
 changed the script, each time into a new folder. A compiled strategy carries the engine
-inside: one from 2.0.0 or 2.0.1 runs in 2.0.3 without a word and goes on calculating with
+inside: one from 2.0.0 or 2.0.1 runs in 2.0.4 without a word and goes on calculating with
 the old engine. One from 1.16.0 is refused, and the reason stands in `report.json`. If you
 always run from the `.pine` file, as in the second block, you only have to fetch the new
-image. From 2.0.2 to 2.0.3 nothing has to be compiled again: the engine is the same. **Never
+image. From 2.0.2 to 2.0.4 nothing has to be compiled again: the engine is the same. **Never
 compile a strategy again while it runs live:** its ledger goes on only with the file with
 which it began.
 
@@ -127,8 +127,8 @@ docker run --rm -e PINEFORGE_TRANSPILE_ONLY=1 \
 If something in it is refused, this prints an error with the reason. If there is no
 error, the script is accepted.
 
-**Some forms of a request give a wrong value or an empty array in 2.0.2 and in 2.0.3, whose
-converter is the same, and nothing warns of it.** If your script calls `request.security()`,
+**Some forms of a request give a wrong value or an empty array in 2.0.2, 2.0.3 and 2.0.4,
+whose converter is the same, and nothing warns of it.** If your script calls `request.security()`,
 look at the first rows of
 [this list](https://github.com/pineforge-4pass/pineforge-codegen-oss/issues/867): each
 says how such a call looks and what helps until a new converter comes.
@@ -232,9 +232,9 @@ programs can't read. The commands for running a script more than once have no `-
 there:
 
 ```powershell
-mkdir compiled-2.0.3
-docker run --rm -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" -v "$PWD/compiled-2.0.3:/work" ghcr.io/pineforge-4pass/pineforge-release:2.0.3
-docker run --rm -v "$PWD/compiled-2.0.3:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" --entrypoint /opt/pineforge/bin/pineforge-run ghcr.io/pineforge-4pass/pineforge-release:2.0.3 --so /work/strategy.so --ohlcv /in/ohlcv.csv | Set-Content report.json
+mkdir compiled-2.0.4
+docker run --rm -e PINEFORGE_BUILD_ONLY=1 -e PINEFORGE_WORK_DIR=/work -v "$PWD/strategy.pine:/in/strategy.pine:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" -v "$PWD/compiled-2.0.4:/work" ghcr.io/pineforge-4pass/pineforge-release:2.0.4
+docker run --rm -v "$PWD/compiled-2.0.4:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" --entrypoint /opt/pineforge/bin/pineforge-run ghcr.io/pineforge-4pass/pineforge-release:2.0.4 --so /work/strategy.so --ohlcv /in/ohlcv.csv | Set-Content report.json
 ```
 
 ## Find better inputs, ask a question
@@ -244,14 +244,14 @@ docker run --rm -v "$PWD/compiled-2.0.3:/work:ro" -v "$PWD/ohlcv.csv:/in/ohlcv.c
   with many values for its inputs. The first step is
   `docker run --rm ghcr.io/pineforge-4pass/pineforge-release hpo compile --help`.
   Then run a search in the folder that holds your study (Linux, a Mac, or WSL on
-  Windows). **Does your script use `timestamp`? Then write `"workers": 1` under
-  `"execution"` in the study file first:** with more, the setting that comes out as the
-  best may be a wrong one
-  ([why](https://github.com/pineforge-4pass/pineforge-hpo/releases/tag/v2.0.3)).
+  Windows). **Have you searched with 2.0.3 or an older version and more than one worker,
+  and does your script use `timestamp`? The setting that came out as the best may be a
+  wrong one:**
+  [what to do](https://github.com/pineforge-4pass/pineforge-hpo/releases/tag/v2.0.4).
 
   ```bash
   docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/work" -w /work \
-    ghcr.io/pineforge-4pass/pineforge-release:2.0.3 hpo run study.json --study-dir my-study > /dev/null
+    ghcr.io/pineforge-4pass/pineforge-release:2.0.4 hpo run study.json --study-dir my-study > /dev/null
   ```
 
   The warnings come on the screen; the best settings lie in `my-study/study.json`, under
