@@ -368,8 +368,12 @@ that has neither, such as a coin or a currency pair, doesn't need this file.
 Put the exchange's daily bars into `symbols/chart-1D.csv`, with the columns of `ohlcv.csv`.
 **The `timestamp` of a day is the moment at which it opens,** in UNIX milliseconds: 9:30 in
 New York for a US share; for an index future 17:00 in Chicago, on the evening before the
-date of that day. With another moment, such as midnight UTC, a script can see the close of a
-day before the day is over, and no message says so. Name the file in `symbols/symbols.json`:
+date of that day. Its trading date at 0:00 by the exchange's own clock is as good, and for
+index futures in Osaka, Taiwan and Hong Kong better. With the date of that evening a script
+can see the close of a day before the day is over, and no message says so. If you don't know
+how your file is made, leave it out: each day then closes with your last bar, and none shows
+too early. [Files that still show one too early](https://github.com/pineforge-4pass/pineforge-engine/issues/1807)
+stand on our list. Name the file in `symbols/symbols.json`:
 
 ```json
 {"symbols": {}, "own_feeds": {"1D": "chart-1D.csv"}}
