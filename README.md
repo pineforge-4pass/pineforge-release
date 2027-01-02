@@ -365,8 +365,11 @@ own day can close at another price, by the closing auction, and a future's by th
 settlement price. Then the script can trade differently, and no message says so. A market
 that has neither, such as a coin or a currency pair, doesn't need this file.
 
-Put the exchange's daily bars into `symbols/chart-1D.csv`, in the format of `ohlcv.csv`,
-and name them in `symbols/symbols.json`:
+Put the exchange's daily bars into `symbols/chart-1D.csv`, with the columns of `ohlcv.csv`.
+**The `timestamp` of a day is the moment at which it opens,** in UNIX milliseconds: 9:30 in
+New York for a US share; for an index future 17:00 in Chicago, on the evening before the
+date of that day. With another moment, such as midnight UTC, a script can see the close of a
+day before the day is over, and no message says so. Name the file in `symbols/symbols.json`:
 
 ```json
 {"symbols": {}, "own_feeds": {"1D": "chart-1D.csv"}}
