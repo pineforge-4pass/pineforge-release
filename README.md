@@ -391,9 +391,8 @@ docker run --rm \
 ```
 
 `market.json` [says which market it is](#say-which-market-it-is), with its hours. Weeks and
-months are made of these days, unless you give them a file of their own, such as
-`"1W": "chart-1W.csv"`. The report shows each of them under `applied_runtime.own_feeds`, with
-the number of its bars.
+months are made of these days. The report shows the file under `applied_runtime.own_feeds`,
+with the number of its bars.
 
 ## Moving to 2.0.0
 
