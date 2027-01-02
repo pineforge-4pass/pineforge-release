@@ -113,6 +113,10 @@ again. On Windows give only the last two lines of the block there.
   If your script asks for a longer timeframe, it has only the days that this file covers.
   TradingView also has the days before them. So a 200-day average is empty until 200 days
   have passed, and the script trades later or not at all. A file that begins earlier helps.
+  Each of these days is also made from this file's bars. For a share, a future or an index
+  it can close at another price than the exchange's own day. Then the script can trade
+  differently, and no message says so:
+  [give the exchange's daily bars, too](#the-exchanges-own-daily-bars).
 - **stdout** is the JSON report (`summary`, `trades`, `metrics`, `equity_curve`,
   `fingerprint`, ...); progress lines go to stderr, so the redirect above stays clean.
 
@@ -351,6 +355,38 @@ docker run --rm \
 The engine's [`docker/README.md`](https://github.com/pineforge-4pass/pineforge-engine/blob/main/docker/README.md)
 has the full contract: bar close times (`time_close` for a session-bound
 symbol), warm-up history, the merge rule and its refusals.
+
+### The exchange's own daily bars
+
+A script on a 15-minute chart can ask for the day of its own market, as in
+`request.security(syminfo.tickerid, "1D", close)`. Without a file of days the run makes
+each one from the bars in `/in/ohlcv.csv`, and it closes with the last of them. A share's
+own day can close at another price, by the closing auction, and a future's by the
+settlement price. Then the script can trade differently, and no message says so. A market
+that has neither, such as a coin or a currency pair, doesn't need this file.
+
+Put the exchange's daily bars into `symbols/chart-1D.csv`, in the format of `ohlcv.csv`,
+and name them in `symbols/symbols.json`:
+
+```json
+{"symbols": {}, "own_feeds": {"1D": "chart-1D.csv"}}
+```
+
+```bash
+docker run --rm \
+  -v "$PWD/strategy.pine:/in/strategy.pine:ro" \
+  -v "$PWD/ohlcv.csv:/in/ohlcv.csv:ro" \
+  -v "$PWD/market.json:/in/market.json:ro" \
+  -v "$PWD/symbols:/in/symbols:ro" \
+  -e PINEFORGE_SYMINFO=/in/market.json \
+  -e PINEFORGE_SYMBOL_FEEDS=/in/symbols/symbols.json \
+  ghcr.io/pineforge-4pass/pineforge-release > report.json
+```
+
+`market.json` [says which market it is](#say-which-market-it-is), with its hours. Weeks and
+months are made of these days, unless you give them a file of their own, such as
+`"1W": "chart-1W.csv"`. The report shows each of them under `applied_runtime.own_feeds`, with
+the number of its bars.
 
 ## Moving to 2.0.0
 
